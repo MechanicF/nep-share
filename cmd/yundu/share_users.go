@@ -348,6 +348,7 @@ func newShareUserRuntime(db *DB, pm *ProxyManager) *shareUserRuntime {
 		handoffLocks:  make(map[string]*sync.Mutex),
 	}
 	if db != nil {
+		_ = db.syncAllSitesShareUsers()
 		if err := rt.reload(); err != nil {
 			rt.loadError = err
 			log.Printf("share users: initial load failed: %v", err)
@@ -387,7 +388,6 @@ func (rt *shareUserRuntime) reload() error {
 	}
 	rt.sessionStoreMu.Lock()
 	defer rt.sessionStoreMu.Unlock()
-	_ = rt.db.syncAllSitesShareUsers()
 	type row struct {
 		id                                       int64
 		username, hash, routePrefix, expires     string
