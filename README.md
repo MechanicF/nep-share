@@ -14,6 +14,7 @@
 [![Docker](https://img.shields.io/badge/GHCR-yundu-2496ed?style=flat-square&logo=docker&logoColor=white)](https://github.com/SonthyR/EMBY/pkgs/container/yundu)
 [![Go](https://img.shields.io/badge/Go-1.26+-00add8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/github/license/SonthyR/EMBY?style=flat-square&color=16a34a)](LICENSE)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-111827?style=flat-square)](https://linux.do)
 
 [核心亮点](#核心亮点) · [界面预览](#界面预览) · [架构与分流](#架构与流量路径) · [快速部署](#快速部署) · [从机接入](#添加轻量从机vps--nat-小鸡) · [更新记录](CHANGELOG.md)
 
@@ -182,4 +183,5 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -o yundu ./cmd/yundu
 - 最新发布：`v1.8.5` · [完整更新记录](CHANGELOG.md) · [Releases](https://github.com/SonthyR/EMBY/releases/tag/v1.8.5)
 - **开源协议**：[MIT License](LICENSE)
 - **致谢上游**：云渡基于 [snnabb/Meridian](https://github.com/snnabb/Meridian) `v1.14.2`（MIT）二次开发，完整保留原作者版权声明；上游原始说明见 [docs/MERIDIAN-README.md](docs/MERIDIAN-README.md)。
+- **社区交流**：欢迎在 [LINUX DO](https://linux.do) 社区交流使用体验与优化建议。
 - **定位说明**：本项目面向个人多线路 Emby 体验优化与亲友小范围分享，请遵守所在地区法律法规及上游媒体服务器的使用条款。
