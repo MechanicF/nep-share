@@ -1706,21 +1706,24 @@ func (rt *shareUserRuntime) interceptLogin(w http.ResponseWriter, r *http.Reques
 		writeShareJSONError(w, http.StatusServiceUnavailable, shareBlockMessage("account"))
 		return r, nil, nil, true
 	}
-	device := embyRequestAuthorizationAttribute(r, "Device")
-	if device == "" {
-		device = r.Header.Get("X-Emby-Device-Name")
-	}
-	client := embyRequestAuthorizationAttribute(r, "Client")
-	if client == "" {
-		client = r.Header.Get("X-Emby-Client")
-	}
+	device := firstNonEmptyString(
+		embyRequestAuthorizationAttribute(r, "Device"),
+		r.Header.Get("X-Emby-Device-Name"),
+		queryParamCaseInsensitive(r, "X-Emby-Device-Name"),
+	)
+	client := firstNonEmptyString(
+		embyRequestAuthorizationAttribute(r, "Client"),
+		r.Header.Get("X-Emby-Client"),
+		queryParamCaseInsensitive(r, "X-Emby-Client"),
+	)
 	if decoded, err := url.QueryUnescape(device); err == nil {
 		device = decoded
 	}
-	deviceID := embyRequestAuthorizationAttribute(r, "DeviceId")
-	if deviceID == "" {
-		deviceID = r.Header.Get("X-Emby-Device-Id")
-	}
+	deviceID := firstNonEmptyString(
+		embyRequestAuthorizationAttribute(r, "DeviceId"),
+		r.Header.Get("X-Emby-Device-Id"),
+		queryParamCaseInsensitive(r, "X-Emby-Device-Id"),
+	)
 	var virtualServerID string
 	if isPersonalRoute {
 		virtualServerID = rt.personalVirtualServerID(state.id)
@@ -2618,15 +2621,15 @@ func newShareLogoutFunc(transport http.RoundTripper, target *url.URL, policy UAH
 		clientHdrs := shareHandoffClientHeadersFromContext(ctx)
 		request.Header.Set("User-Agent", sanitizeShareHandoffUserAgent(clientHdrs.UserAgent))
 		request.Header.Set("X-Emby-Token", token)
-		authVersion := quoteEmbyAuthValue(clientHdrs.ClientVersion, "4.8.10")
+		authVersion := quoteEmbyAuthValue(clientHdrs.ClientVersion, defaultUpstreamEmbyClientVersion)
 		identity, strict := ctx.Value(edgeOrderStrictLogout{}).(edgeOrderLogoutIdentity)
-		client := quoteEmbyAuthValue(identity.client, "Yundu")
-		device := quoteEmbyAuthValue(identity.device, "Yundu")
-		deviceIDFallback := "yundu-share"
-		if strict {
-			deviceIDFallback = "yundu-share-handoff"
+		client := quoteEmbyAuthValue(firstNonEmptyString(identity.client, clientHdrs.ClientName), defaultUpstreamEmbyClient)
+		device := quoteEmbyAuthValue(firstNonEmptyString(identity.device, clientHdrs.DeviceName), defaultUpstreamEmbyDevice)
+		rawDeviceID := firstNonEmptyString(identity.deviceID, clientHdrs.DeviceID)
+		if rawDeviceID == "" {
+			rawDeviceID = newNeutralEmbyDeviceID()
 		}
-		deviceID := quoteEmbyAuthValue(identity.deviceID, deviceIDFallback)
+		deviceID := quoteEmbyAuthValue(rawDeviceID, defaultUpstreamEmbyDevice)
 		request.Header.Set("X-Emby-Authorization", fmt.Sprintf(`MediaBrowser Client="%s", Device="%s", DeviceId="%s", Version="%s", Token="%s"`, client, device, deviceID, authVersion, token))
 		applyUAHeaderPolicy(request.Header, policy)
 		headers.apply(request.Header, &endpoint)

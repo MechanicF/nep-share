@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -162,13 +163,57 @@ func rewriteEmbyRequestToken(r *http.Request, oldToken, newToken string) {
 	}
 }
 
-const defaultShareHandoffUserAgent = "Emby/4.8.10"
+const (
+	defaultShareHandoffUserAgent     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	defaultUpstreamEmbyClient        = "Emby Web"
+	defaultUpstreamEmbyDevice        = "Chrome"
+	defaultUpstreamEmbyClientVersion = "4.8.10.0"
+)
+
+func newNeutralEmbyDeviceID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		b[6] = (b[6] & 0x0f) | 0x40
+		b[8] = (b[8] & 0x3f) | 0x80
+		return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	}
+	return fmt.Sprintf("web-%x", time.Now().UnixNano())
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func queryParamCaseInsensitive(r *http.Request, names ...string) string {
+	if r == nil || r.URL == nil {
+		return ""
+	}
+	q := r.URL.Query()
+	for _, want := range names {
+		for k, vals := range q {
+			if strings.EqualFold(k, want) && len(vals) > 0 {
+				if trimmed := strings.TrimSpace(vals[0]); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
 
 type shareHandoffClientHeadersKey struct{}
 
 type shareHandoffClientHeaders struct {
 	UserAgent     string
 	ClientVersion string
+	ClientName    string
+	DeviceName    string
+	DeviceID      string
 }
 
 func extractShareHandoffClientHeaders(r *http.Request) shareHandoffClientHeaders {
@@ -176,13 +221,35 @@ func extractShareHandoffClientHeaders(r *http.Request) shareHandoffClientHeaders
 		return shareHandoffClientHeaders{}
 	}
 	ua := strings.TrimSpace(r.Header.Get("User-Agent"))
-	ver := strings.TrimSpace(r.Header.Get("X-Emby-Client-Version"))
-	if ver == "" {
-		ver = strings.TrimSpace(embyRequestAuthorizationAttribute(r, "Version"))
+	ver := firstNonEmptyString(
+		r.Header.Get("X-Emby-Client-Version"),
+		embyRequestAuthorizationAttribute(r, "Version"),
+		queryParamCaseInsensitive(r, "X-Emby-Client-Version"),
+	)
+	clientName := firstNonEmptyString(
+		embyRequestAuthorizationAttribute(r, "Client"),
+		r.Header.Get("X-Emby-Client"),
+		queryParamCaseInsensitive(r, "X-Emby-Client"),
+	)
+	deviceName := firstNonEmptyString(
+		embyRequestAuthorizationAttribute(r, "Device"),
+		r.Header.Get("X-Emby-Device-Name"),
+		queryParamCaseInsensitive(r, "X-Emby-Device-Name"),
+	)
+	if decoded, err := url.QueryUnescape(deviceName); err == nil {
+		deviceName = strings.TrimSpace(decoded)
 	}
+	deviceID := firstNonEmptyString(
+		embyRequestAuthorizationAttribute(r, "DeviceId"),
+		r.Header.Get("X-Emby-Device-Id"),
+		queryParamCaseInsensitive(r, "X-Emby-Device-Id"),
+	)
 	return shareHandoffClientHeaders{
 		UserAgent:     ua,
 		ClientVersion: ver,
+		ClientName:    clientName,
+		DeviceName:    deviceName,
+		DeviceID:      deviceID,
 	}
 }
 
@@ -191,7 +258,7 @@ func withShareHandoffClientHeaders(ctx context.Context, r *http.Request) context
 		ctx = context.Background()
 	}
 	hdrs := extractShareHandoffClientHeaders(r)
-	if hdrs.UserAgent == "" && hdrs.ClientVersion == "" {
+	if hdrs == (shareHandoffClientHeaders{}) {
 		return ctx
 	}
 	return context.WithValue(ctx, shareHandoffClientHeadersKey{}, hdrs)
@@ -252,10 +319,14 @@ func newShareLoginFunc(
 		request.Header.Set("Accept", "application/json")
 		request.Header.Set("Accept-Encoding", "identity")
 		request.Header.Set("User-Agent", sanitizeShareHandoffUserAgent(clientHdrs.UserAgent))
-		authClient := quoteEmbyAuthValue(clientName, "Yundu")
-		authDevice := quoteEmbyAuthValue(deviceName, "Yundu")
-		authDeviceID := quoteEmbyAuthValue(deviceID, "yundu-share-handoff")
-		authVersion := quoteEmbyAuthValue(clientHdrs.ClientVersion, "4.8.10")
+		authClient := quoteEmbyAuthValue(firstNonEmptyString(clientName, clientHdrs.ClientName), defaultUpstreamEmbyClient)
+		authDevice := quoteEmbyAuthValue(firstNonEmptyString(deviceName, clientHdrs.DeviceName), defaultUpstreamEmbyDevice)
+		rawDeviceID := firstNonEmptyString(deviceID, clientHdrs.DeviceID)
+		if rawDeviceID == "" {
+			rawDeviceID = newNeutralEmbyDeviceID()
+		}
+		authDeviceID := quoteEmbyAuthValue(rawDeviceID, defaultUpstreamEmbyDevice)
+		authVersion := quoteEmbyAuthValue(clientHdrs.ClientVersion, defaultUpstreamEmbyClientVersion)
 		request.Header.Set("X-Emby-Authorization", fmt.Sprintf(
 			`MediaBrowser Client="%s", Device="%s", DeviceId="%s", Version="%s"`,
 			authClient, authDevice, authDeviceID, authVersion,

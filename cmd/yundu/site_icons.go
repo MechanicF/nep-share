@@ -636,7 +636,8 @@ func (rt *shareUserRuntime) fetchSiteIconWithOutcome(
 	}
 	var loginStatus int
 	for _, cand := range cands {
-		token, uid, status, loginErr := inst.shareLogin(reqCtx, cand.username, cand.password, "yundu-icon-probe", "Yundu", "Yundu")
+		probeDeviceID := newNeutralEmbyDeviceID()
+		token, uid, status, loginErr := inst.shareLogin(reqCtx, cand.username, cand.password, probeDeviceID, defaultUpstreamEmbyDevice, defaultUpstreamEmbyClient)
 		loginStatus = status
 		if token != "" && inst.shareLogout != nil {
 			defer func() {
