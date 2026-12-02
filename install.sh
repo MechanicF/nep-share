@@ -60,6 +60,8 @@ PASSWORD_TRANSACTION=0
 PANEL_WORK_DIR=""
 PANEL_TRANSACTION=0
 COSIGN_BIN=""
+COSIGN_TEMP_BIN=""
+RELEASE_MIN_TMP_KB="${MERIDIAN_MIN_TMP_KB:-204800}"
 AGENT_SERVICE_NAME="${MERIDIAN_AGENT_SERVICE_NAME:-meridian-agent}"
 AGENT_SERVICE_FILE="${MERIDIAN_AGENT_SERVICE_FILE:-/etc/systemd/system/meridian-agent.service}"
 AGENT_CONFIG_DIR="${MERIDIAN_AGENT_CONFIG_DIR:-/etc/meridian-agent}"
@@ -404,6 +406,103 @@ valid_certbot_email() {
     [[ "$email" =~ ^[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}$ ]]
 }
 
+available_space_kb() {
+    local dir="$1" avail
+    [ -d "$dir" ] || return 1
+    command -v df >/dev/null 2>&1 || return 1
+    avail=$(df -Pk "$dir" 2>/dev/null | awk 'NR==2 {print $4}')
+    [[ "$avail" =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n' "$avail"
+}
+
+dir_allows_exec() {
+    local dir="$1"
+    local probe="${dir}/.exec-probe.$$"
+    cat > "$probe" <<'PROBEEOF'
+#!/bin/sh
+exit 0
+PROBEEOF
+    chmod 0700 "$probe" 2>/dev/null || { rm -f -- "$probe"; return 1; }
+    if "$probe" >/dev/null 2>&1; then
+        rm -f -- "$probe"
+        return 0
+    fi
+    rm -f -- "$probe"
+    return 1
+}
+
+make_release_tmp_dir() {
+    local min_kb="$RELEASE_MIN_TMP_KB"
+    local primary="${TMPDIR:-/tmp}"
+    local -a candidates=()
+    local -a seen=()
+    local cand norm norm_primary dup avail_kb created best_kb=0 best_dir="" probed_any=0 noexec_only=0 min_mb best_mb s
+
+    [[ "$min_kb" =~ ^[0-9]+$ ]] || min_kb=204800
+    min_mb=$(( (min_kb + 1023) / 1024 ))
+
+    if [ -n "${TMPDIR:-}" ]; then
+        candidates+=("$TMPDIR")
+    fi
+    candidates+=("/tmp" "/var/tmp" "/opt")
+    if [ -n "${HOME:-}" ]; then
+        candidates+=("$HOME")
+    fi
+
+    norm_primary="$primary"
+    while [ "$norm_primary" != "/" ] && [[ "$norm_primary" == */ ]]; do norm_primary="${norm_primary%/}"; done
+
+    for cand in "${candidates[@]}"; do
+        [ -n "$cand" ] || continue
+        norm="$cand"
+        while [ "$norm" != "/" ] && [[ "$norm" == */ ]]; do norm="${norm%/}"; done
+        dup=0
+        for s in "${seen[@]+"${seen[@]}"}"; do
+            if [ "$s" = "$norm" ]; then
+                dup=1
+                break
+            fi
+        done
+        [ "$dup" = "0" ] || continue
+        seen+=("$norm")
+
+        [ -d "$norm" ] && [ -w "$norm" ] || continue
+
+        if avail_kb=$(available_space_kb "$norm"); then
+            probed_any=1
+            if [ "$avail_kb" -gt "$best_kb" ]; then
+                best_kb="$avail_kb"
+                best_dir="$norm"
+            fi
+            if [ "$avail_kb" -lt "$min_kb" ]; then
+                continue
+            fi
+        fi
+
+        created=$(mktemp -d "${norm%/}/meridian-tmp.XXXXXX" 2>/dev/null) || continue
+        if ! dir_allows_exec "$created"; then
+            rm -rf -- "$created"
+            noexec_only=1
+            continue
+        fi
+
+        if [ "$norm" != "$norm_primary" ]; then
+            info "默认临时目录 ${norm_primary} 空间不足或禁止执行，已自动切换至 ${norm}" >&2
+        fi
+        printf '%s\n' "$created"
+        return 0
+    done
+
+    if [ "$probed_any" = "1" ] && [ "$best_kb" -lt "$min_kb" ]; then
+        best_mb=$(( best_kb / 1024 ))
+        fail "临时目录可用空间不足（需要至少 ${min_mb}MB，当前最大可用约 ${best_mb}MB，位置: ${best_dir:-未知}）；请清理磁盘空间，或指定有足够空间的目录后重试，例如: TMPDIR=/var/tmp"
+    fi
+    if [ "$noexec_only" = "1" ]; then
+        fail "可用临时目录均挂载为 noexec，无法执行签名校验工具；请指定允许执行的目录后重试，例如: TMPDIR=/root/tmp"
+    fi
+    mktemp -d
+}
+
 download() {
     curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
         --retry 3 --retry-delay 2 --connect-timeout 15 -fsSL "$1" -o "$2"
@@ -441,6 +540,7 @@ ensure_cosign() {
     [ "$actual" = "$expected" ] || fail "cosign 下载文件 SHA-256 校验失败"
     chmod 0755 "$candidate"
     COSIGN_BIN="$candidate"
+    COSIGN_TEMP_BIN="$candidate"
     ok "cosign ${COSIGN_VERSION} 已准备就绪（仅用于本次校验）"
 }
 
@@ -462,7 +562,7 @@ is_legacy_unsigned_release() {
 }
 
 verify_release_signature() {
-    local version="$1" checksum_file="$2" bundle_file="$3" identity
+    local version="$1" checksum_file="$2" bundle_file="$3" identity rc=0
     if ! download "https://github.com/${REPO}/releases/download/${version}/SHA256SUMS.bundle" "$bundle_file" 2>/dev/null; then
         if is_legacy_unsigned_release "$version"; then
             warn "历史版本 ${version} 未包含 Sigstore 签名清单，继续执行兼容的 SHA-256 校验"
@@ -476,8 +576,15 @@ verify_release_signature() {
     "$COSIGN_BIN" verify-blob --bundle "$bundle_file" \
         --certificate-identity "$identity" \
         --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-        "$checksum_file" >/dev/null \
-        || fail "SHA256SUMS 的 Sigstore 签名验证失败"
+        "$checksum_file" >/dev/null || rc=$?
+    if [ -n "$COSIGN_TEMP_BIN" ]; then
+        rm -f -- "$COSIGN_TEMP_BIN"
+        if [ "$COSIGN_BIN" = "$COSIGN_TEMP_BIN" ]; then
+            COSIGN_BIN=""
+        fi
+        COSIGN_TEMP_BIN=""
+    fi
+    [ "$rc" -eq 0 ] || fail "SHA256SUMS 的 Sigstore 签名验证失败"
     ok "已验证 Release 的 Sigstore 签名"
 }
 
@@ -2698,7 +2805,7 @@ do_install() {
     fi
 
     version=$(resolve_latest_version)
-    tmp_dir=$(mktemp -d)
+    tmp_dir=$(make_release_tmp_dir)
     chmod 0700 "$tmp_dir"
     download_release_binary "$version" "$tmp_dir"
     if ! prepare_data_and_config "$tmp_dir"; then
@@ -2769,7 +2876,7 @@ do_update() (
         ok "当前已是最新版本: $latest_version"
         return 0
     fi
-    tmp_dir=$(mktemp -d) || fail "无法创建升级暂存目录"
+    tmp_dir=$(make_release_tmp_dir)
     UPDATE_TMP_DIR="$tmp_dir"
     chmod 0700 "$tmp_dir" || fail "无法保护升级暂存目录: $tmp_dir"
     download_release_binary "$latest_version" "$tmp_dir" || fail "下载或验证升级程序失败"
@@ -3211,7 +3318,7 @@ do_agent() (
     need_cmd curl
     ensure_service_user
 
-    tmp_dir=$(mktemp -d)
+    tmp_dir=$(make_release_tmp_dir)
     trap 'rm -rf -- "$tmp_dir"' EXIT
 
     latest=$(resolve_latest_version)

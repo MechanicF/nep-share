@@ -1740,4 +1740,105 @@ BADCOSIGN
     assert_eq '' "$(run_as_test_root find "$BACKUP_DIR" -name '*.tmp.*')" 'failed backup temporary archive cleanup'
 )
 
+# Release temp directory selection automatically falls back when /tmp (or TMPDIR)
+# is a small tmpfs or noexec mount, and reports a clear error if all locations
+# lack enough space. Temporary bootstrapped cosign is also deleted immediately
+# after verifying SHA256SUMS.
+(
+    tmp_case_root=$(mktemp -d "${TEST_ROOT}/release-tmp.XXXXXX")
+    small_dir="${tmp_case_root}/small"
+    big_dir="${tmp_case_root}/big"
+    noexec_dir="${tmp_case_root}/noexec"
+    mkdir -p "$small_dir" "$big_dir" "$noexec_dir"
+
+    TMPDIR="$small_dir"
+    HOME="$big_dir"
+    # shellcheck disable=SC2034
+    RELEASE_MIN_TMP_KB=204800
+    available_space_kb() {
+        case "$1" in
+            "$small_dir"|/tmp|/var/tmp|/opt) printf '65536\n' ;;
+            "$big_dir") printf '524288\n' ;;
+            *) printf '0\n' ;;
+        esac
+    }
+    chosen=$(make_release_tmp_dir 2>"${tmp_case_root}/fallback.stderr")
+    case "$chosen" in
+        "${big_dir}/meridian-tmp."*) ;;
+        *) echo "FAIL: expected fallback tmp dir under ${big_dir}, got: ${chosen}" >&2; exit 1 ;;
+    esac
+    [ -d "$chosen" ] || { echo "FAIL: fallback tmp dir not created: ${chosen}" >&2; exit 1; }
+    assert_contains "${tmp_case_root}/fallback.stderr" "已自动切换至 ${big_dir}"
+    rm -rf -- "$chosen"
+
+    TMPDIR="$noexec_dir"
+    HOME="$big_dir"
+    available_space_kb() {
+        case "$1" in
+            "$noexec_dir"|"$big_dir") printf '524288\n' ;;
+            *) printf '65536\n' ;;
+        esac
+    }
+    dir_allows_exec() {
+        case "$1" in
+            "${noexec_dir}"/*) return 1 ;;
+            *) return 0 ;;
+        esac
+    }
+    chosen=$(make_release_tmp_dir 2>"${tmp_case_root}/noexec.stderr")
+    case "$chosen" in
+        "${big_dir}/meridian-tmp."*) ;;
+        *) echo "FAIL: expected noexec fallback under ${big_dir}, got: ${chosen}" >&2; exit 1 ;;
+    esac
+    rm -rf -- "$chosen"
+
+    available_space_kb() { printf '32768\n'; }
+    if (make_release_tmp_dir) >"${tmp_case_root}/full.out" 2>"${tmp_case_root}/full.err"; then
+        echo 'FAIL: make_release_tmp_dir should fail when all dirs are too small' >&2
+        exit 1
+    fi
+    assert_contains "${tmp_case_root}/full.err" '临时目录可用空间不足'
+
+    # Bootstrapped cosign is cleaned up right after verify_release_signature.
+    dl_dir="${tmp_case_root}/dl"
+    mkdir -p "$dl_dir"
+    COSIGN_BIN=""
+    COSIGN_TEMP_BIN=""
+    command() {
+        if [ "$1" = -v ] && [ "$2" = cosign ]; then return 1; fi
+        builtin command "$@"
+    }
+    detect_platform() { printf 'linux-amd64\n'; }
+    printf 'fake-binary-content\n' > "${tmp_case_root}/fake-bin"
+    fake_bin_sha=$(sha256_file "${tmp_case_root}/fake-bin")
+    cat > "${tmp_case_root}/expected-cosign" <<'COSIGN'
+#!/usr/bin/env sh
+exit 0
+COSIGN
+    cosign_sha256_for_platform() { sha256_file "${tmp_case_root}/expected-cosign"; }
+    download() {
+        case "$1" in
+            */SHA256SUMS)
+                printf '%s  meridian-linux-amd64\n' "$fake_bin_sha" > "$2"
+                ;;
+            */SHA256SUMS.bundle)
+                printf 'bundle\n' > "$2"
+                ;;
+            */cosign-linux-amd64)
+                cp "${tmp_case_root}/expected-cosign" "$2"
+                ;;
+            */meridian-linux-amd64)
+                cp "${tmp_case_root}/fake-bin" "$2"
+                ;;
+            *)
+                return 1
+                ;;
+        esac
+    }
+    download_release_binary v9.9.9 "$dl_dir" >/dev/null
+    [ ! -e "${dl_dir}/cosign-linux-amd64" ] || { echo 'FAIL: temporary cosign leaked after download' >&2; exit 1; }
+    assert_eq '' "$COSIGN_TEMP_BIN" 'temporary cosign tracker reset'
+    assert_eq '' "$COSIGN_BIN" 'temporary cosign path cleared'
+)
+
 echo 'installer tests passed'
