@@ -35,7 +35,7 @@ const (
 var startTime = time.Now()
 
 // appVersion is overridable at build time via -ldflags "-X main.appVersion=vX.Y.Z".
-var appVersion = "v1.8.5"
+var appVersion = "v1.8.6"
 
 func main() {
 	if handled, err := runCommandLine(os.Args[1:], os.Stdin, os.Stdout); handled {
@@ -286,6 +286,7 @@ func main() {
 	mux.HandleFunc("/api/account-reminders/history", cors(app.authMiddleware(app.handleAccountReminderRecords)))
 	mux.HandleFunc("/api/sites/", cors(app.authMiddleware(app.handleSiteByID)))
 	mux.HandleFunc("/api/share-users", cors(app.authMiddleware(app.handleShareUsers)))
+	mux.HandleFunc("/api/share-users/admin-owner", cors(app.authMiddleware(app.handleAdminShareOwner)))
 	mux.HandleFunc("/api/share-users/reorder", cors(app.authMiddleware(app.handleShareUserReorder)))
 	mux.HandleFunc("/api/share-users/", cors(app.authMiddleware(app.handleShareUserByID)))
 	mux.HandleFunc("/api/live-sessions", cors(app.authMiddleware(app.handleLiveSessions)))

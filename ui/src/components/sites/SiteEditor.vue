@@ -20,6 +20,7 @@ interface EditorState {
   routing: string; edgeRoutingMode: 'global' | 'master' | 'edge_full'; edgePinnedNodeId: number; profile: string; rules: { type: string; value: string }[]; playbackURL: string; streamHosts: string[]
   ua: string; customUA: string; customClient: string; customVersion: string; clientIP: string; headers: Header[]
   cache: boolean; cacheHours: string | number; cacheMB: string | number; cacheRules: string; quotaGB: string | number; speed: string | number
+  maxConcurrentStreams: string | number; blockDownload: boolean; directRedirectCacheOn: boolean; directRedirectCacheSec: string | number
   extremeAck: boolean; extremeName: string
 }
 const cfg = ref<EditorState>({
@@ -50,6 +51,10 @@ const cfg = ref<EditorState>({
   cacheRules: '',
   quotaGB: '' as string | number,
   speed: '' as string | number,
+  maxConcurrentStreams: '' as string | number,
+  blockDownload: false,
+  directRedirectCacheOn: false,
+  directRedirectCacheSec: 60 as string | number,
   extremeAck: false,
   extremeName: '',
 })
@@ -113,6 +118,10 @@ watch(
       cacheRules: s.asset_cache_rules || '',
       quotaGB: s.traffic_quota ? +(s.traffic_quota / 1073741824).toFixed(2) : '',
       speed: s.speed_limit || '',
+      maxConcurrentStreams: Number(s.max_concurrent_streams) > 0 ? Number(s.max_concurrent_streams) : '',
+      blockDownload: !!s.block_download,
+      directRedirectCacheOn: Number(s.direct_redirect_cache_sec) > 0,
+      directRedirectCacheSec: Number(s.direct_redirect_cache_sec) > 0 ? Number(s.direct_redirect_cache_sec) : 60,
       extremeAck: false,
       extremeName: '',
     })
@@ -398,7 +407,16 @@ function buildPayload(): Record<string, unknown> | null {
   if (lines.some(l => l.enabled) && headers.length) return fail('备用线路不能和固定请求头同时使用')
   const quota = Number(String(cfg.value.quotaGB).trim() || 0)
   const speed = Number(String(cfg.value.speed).trim() || 0)
+  const maxConcurrentStreams = Number(String(cfg.value.maxConcurrentStreams).trim() || 0)
   if (!Number.isFinite(quota) || quota < 0 || !Number.isInteger(speed) || speed < 0) return fail('流量额度或限速无效')
+  if (!Number.isInteger(maxConcurrentStreams) || maxConcurrentStreams < 0 || maxConcurrentStreams > 500) return fail('全站总并发上限需为 0–500 的整数')
+  let directRedirectCacheSec = 0
+  if (cfg.value.routing === 'direct' && cfg.value.directRedirectCacheOn) {
+    directRedirectCacheSec = Number(String(cfg.value.directRedirectCacheSec).trim() || 60)
+    if (!Number.isInteger(directRedirectCacheSec) || directRedirectCacheSec < 10 || directRedirectCacheSec > 300) {
+      return fail('302 直链缓存时长需为 10–300 秒的整数')
+    }
+  }
   const hours = Math.min(720, Math.max(1, Number(cfg.value.cacheHours) || 24))
   const mb = Math.min(20480, Math.max(1, Number(cfg.value.cacheMB) || 512))
   return {
@@ -430,6 +448,9 @@ function buildPayload(): Record<string, unknown> | null {
     asset_cache_rules: cfg.value.cacheRules.trim(),
     traffic_quota: Math.round(quota * 1073741824),
     speed_limit: speed,
+    max_concurrent_streams: maxConcurrentStreams,
+    block_download: cfg.value.blockDownload,
+    direct_redirect_cache_sec: directRedirectCacheSec,
   }
 }
 
@@ -624,14 +645,36 @@ async function save() {
             </option>
           </select>
         </UiField>
+        <template v-if="cfg.routing === 'direct'">
+          <UiSwitch
+            v-model="cfg.directRedirectCacheOn"
+            label="302 直链短缓存"
+            description="短时缓存上游返回的 302 播放地址（按会话 + 客户端 IP + UA 隔离），减少播放器拖动或探针反复刷 115 等网盘取链 API，切换网络自动失效。"
+          />
+          <UiField v-if="cfg.directRedirectCacheOn" label="直链缓存时长" for="se-direct-cache-sec" help="10–300 秒，推荐 45–60 秒">
+            <input id="se-direct-cache-sec" v-model="cfg.directRedirectCacheSec" class="input num" type="number" min="10" max="300" placeholder="60" />
+          </UiField>
+        </template>
       </fieldset>
 
       <fieldset>
-        <legend>限制</legend>
+        <legend>限制与保护</legend>
         <div class="grid">
           <UiField label="流量额度" for="se-quota" help="GB，留空不限"><input id="se-quota" v-model="cfg.quotaGB" class="input num" type="number" min="0" step="0.01" placeholder="不限" /></UiField>
           <UiField label="限速" for="se-speed" help="Mbps，留空不限"><input id="se-speed" v-model="cfg.speed" class="input num" type="number" min="0" placeholder="不限" /></UiField>
         </div>
+        <UiField
+          label="全站总并发播放上限"
+          for="se-max-streams"
+          help="限制该站点所有用户同时播放的总路数（留空或 0 不限）；暂停超过 2.5 分钟自动释放名额，适合保护 115 等单账号服防多路并发风控。"
+        >
+          <input id="se-max-streams" v-model="cfg.maxConcurrentStreams" class="input num" type="number" min="0" max="500" placeholder="不限" />
+        </UiField>
+        <UiSwitch
+          v-model="cfg.blockDownload"
+          label="禁止离线下载"
+          description="拦截 Emby 下载原片接口（/Download 与 download=true），防止误点下载触发网盘或严格源站风控。"
+        />
       </fieldset>
 
       <fieldset>
@@ -677,7 +720,7 @@ async function save() {
         </fieldset>
         <fieldset>
           <legend>缓存</legend>
-          <UiSwitch v-model="cfg.cache" label="缓存海报和静态资源" description="减少回源请求，加快封面加载。" />
+          <UiSwitch v-model="cfg.cache" label="缓存海报、外挂字幕和静态资源" description="减少回源请求，加快封面加载，并让续播与多用户追剧时的外挂字幕秒出。" />
           <div v-if="cfg.cache" class="grid">
             <UiField label="缓存时间" for="se-ch" help="小时"><input id="se-ch" v-model="cfg.cacheHours" class="input num" type="number" min="1" max="720" /></UiField>
             <UiField label="容量上限" for="se-cm" help="MB"><input id="se-cm" v-model="cfg.cacheMB" class="input num" type="number" min="1" max="20480" /></UiField>

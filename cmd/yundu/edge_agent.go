@@ -1745,6 +1745,7 @@ func copyAgentResponseHeaders(dst, src http.Header) {
 	dst.Set("Cache-Control", "private, no-store")
 	dst.Set("Access-Control-Allow-Origin", "*")
 	dst.Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
+	dst.Set("X-Accel-Buffering", "no")
 }
 
 func isHopByHopHeader(name string) bool {

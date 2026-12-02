@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,10 +13,10 @@ import (
 )
 
 const (
-	playbackTitleLookupTimeout = 3 * time.Second
+	playbackTitleLookupTimeout = 6 * time.Second
 	playbackTitleRetryInterval = 30 * time.Second
 	playbackTitleLookupSlots   = 8
-	playbackTitleBodyLimit     = 128 << 10
+	playbackTitleBodyLimit     = 2 << 20
 	embyTicksPerSecond         = 10_000_000
 )
 
@@ -230,9 +231,14 @@ func (rt *shareUserRuntime) trackPlaybackTitle(ctx context.Context, inst *ProxyI
 		paused = current.paused
 	}
 	if !report.stop && (paused == nil || !*paused) {
+		act.pausedSince = time.Time{}
 		if user := rt.users[entry.userID]; user != nil {
 			user.lastWatchedMS = max(user.lastWatchedMS, at.UnixMilli())
 		}
+	} else if !report.stop && paused != nil && *paused && act.pausedSince.IsZero() {
+		act.pausedSince = at
+	} else if report.stop {
+		act.pausedSince = time.Time{}
 	}
 	now := time.Now()
 	if current == nil || !current.identity.matches(report.identity) || current.metadata != (playbackItemMetadata{}) || now.Before(current.retryAfter) {
@@ -284,7 +290,7 @@ func newPlaybackTitleFetchFunc(transport http.RoundTripper, target *url.URL, pol
 			return playbackItemMetadata{}
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("Accept-Encoding", "identity")
+		req.Header.Set("Accept-Encoding", "gzip")
 		req.Header.Set("User-Agent", sanitizeShareHandoffUserAgent(userAgent))
 		req.Header.Set("X-Emby-Token", token)
 		applyUAHeaderPolicy(req.Header, policy)
@@ -299,7 +305,16 @@ func newPlaybackTitleFetchFunc(transport http.RoundTripper, target *url.URL, pol
 			return playbackItemMetadata{}
 		}
 
-		data, err := io.ReadAll(io.LimitReader(resp.Body, playbackTitleBodyLimit+1))
+		var bodyReader io.Reader = resp.Body
+		if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
+			gr, gerr := gzip.NewReader(resp.Body)
+			if gerr != nil {
+				return playbackItemMetadata{}
+			}
+			defer gr.Close()
+			bodyReader = gr
+		}
+		data, err := io.ReadAll(io.LimitReader(bodyReader, playbackTitleBodyLimit+1))
 		if err != nil || len(data) > playbackTitleBodyLimit {
 			return playbackItemMetadata{}
 		}

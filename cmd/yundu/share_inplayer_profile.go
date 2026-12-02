@@ -114,9 +114,10 @@ type inPlayerProfileSnapshot struct {
 	OnlineDevices        int
 	MaxConcurrentStreams int
 	ActiveStreams        int
-	CurrentSiteName      string
-	CurrentSiteMode      string
-	AssignedSites        []string
+	CurrentSiteName       string
+	CurrentSiteMode       string
+	CurrentSiteStreamMode string
+	AssignedSites         []string
 	DeviceName           string
 	ClientName           string
 	NodeName             string
@@ -142,11 +143,12 @@ func (rt *shareUserRuntime) buildInPlayerProfileSnapshot(
 	}
 	loc := timezoneLocationByName(settings.ScheduleTimezoneName, settings.ScheduleTimezone)
 	snap := inPlayerProfileSnapshot{
-		CurrentSiteName: strings.TrimSpace(site.Name),
-		CurrentSiteMode: site.EdgeRoutingMode,
-		Notice:          settings.InPlayerProfileNotice,
-		Location:        loc,
-		Now:             now,
+		CurrentSiteName:       strings.TrimSpace(site.Name),
+		CurrentSiteMode:       site.EdgeRoutingMode,
+		CurrentSiteStreamMode: site.MainVideoStreamMode,
+		Notice:                settings.InPlayerProfileNotice,
+		Location:              loc,
+		Now:                   now,
 	}
 	if snap.CurrentSiteName == "" {
 		snap.CurrentSiteName = "当前服务器"
@@ -576,6 +578,9 @@ func buildInPlayerProfileCardDTOs(snap inPlayerProfileSnapshot, serverID string)
 			speedText,
 		)
 	}
+	if snap.CurrentSiteStreamMode == mainVideoStreamModeDirect {
+		trfOverview += "\n直连免流：当前站点为直连模式，视频流不计入流量配额"
+	}
 	trfTag := makeProfileVisualTag("trf", trafficTone, remPct, hasQuota)
 
 	// 3. Devices & Concurrent Streams card.
@@ -606,27 +611,34 @@ func buildInPlayerProfileCardDTOs(snap inPlayerProfileSnapshot, serverID string)
 	devTag := makeProfileVisualTag("dev", devTone, 100, false)
 
 	// 4. Current Egress Route card.
-	routeTitle := "线路 · " + snap.NodeName
-	if snap.NodePredicted {
-		routeTitle = "线路 · 自动（" + snap.NodeName + "）"
-	}
-	modeLabel := "智能分流"
-	switch snap.CurrentSiteMode {
-	case edgeRoutingModeEdgeFull:
-		modeLabel = "同源单 IP 全链路"
-	case edgeRoutingModeMaster:
-		modeLabel = "主控直出"
-	}
 	regionLabel := snap.ClientRegion
 	if regionLabel == "" {
 		regionLabel = "自动识别"
 	}
-	routeTagline := fmt.Sprintf("模式：%s · 归属：%s", modeLabel, regionLabel)
-	routeNodeDesc := snap.NodeName
-	if snap.NodePredicted {
-		routeNodeDesc = fmt.Sprintf("自动调度（当前运营商优先 %s）", snap.NodeName)
+	var routeTitle, routeTagline, routeOverview string
+	if snap.CurrentSiteStreamMode == mainVideoStreamModeDirect {
+		routeTitle = "线路 · 直连源站"
+		routeTagline = fmt.Sprintf("模式：直连免流（视频不计配额）· 归属：%s", regionLabel)
+		routeOverview = fmt.Sprintf("当前出口方式：客户端直连源站 / 网盘 CDN\n站点路由模式：直连模式（视频流不消耗中转流量配额）\n当前网络归属：%s", regionLabel)
+	} else {
+		routeTitle = "线路 · " + snap.NodeName
+		if snap.NodePredicted {
+			routeTitle = "线路 · 自动（" + snap.NodeName + "）"
+		}
+		modeLabel := "智能分流"
+		switch snap.CurrentSiteMode {
+		case edgeRoutingModeEdgeFull:
+			modeLabel = "同源单 IP 全链路"
+		case edgeRoutingModeMaster:
+			modeLabel = "主控直出"
+		}
+		routeTagline = fmt.Sprintf("模式：%s · 归属：%s", modeLabel, regionLabel)
+		routeNodeDesc := snap.NodeName
+		if snap.NodePredicted {
+			routeNodeDesc = fmt.Sprintf("自动调度（当前运营商优先 %s）", snap.NodeName)
+		}
+		routeOverview = fmt.Sprintf("当前出口节点：%s\n站点路由模式：%s\n当前网络归属：%s", routeNodeDesc, modeLabel, regionLabel)
 	}
-	routeOverview := fmt.Sprintf("当前出口节点：%s\n站点路由模式：%s\n当前网络归属：%s", routeNodeDesc, modeLabel, regionLabel)
 	routeTag := makeProfileVisualTag("rte", "ok", 100, false)
 
 	// 5. Admin Notice / Self-service portal card (always retained as requested).

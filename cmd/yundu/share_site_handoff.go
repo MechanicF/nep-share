@@ -733,7 +733,7 @@ func (rt *shareUserRuntime) activeStreamCountForUserLocked(userID int64, exclude
 			continue
 		}
 		act := rt.activity[hash]
-		if act == nil || !act.isWatching(now) {
+		if act == nil || !act.isConsumingConcurrencySlot(now) {
 			continue
 		}
 		dk := shareSessionDeviceKey(hash, entry.deviceID)
@@ -743,6 +743,47 @@ func (rt *shareUserRuntime) activeStreamCountForUserLocked(userID int64, exclude
 		seen[dk] = struct{}{}
 	}
 	return len(seen)
+}
+
+func (rt *shareUserRuntime) activeStreamCountForSiteLocked(siteID int64, excludeTokenHash string, now time.Time) int {
+	if siteID <= 0 {
+		return 0
+	}
+	var excludeUserID int64
+	var excludeKey string
+	if excludeTokenHash != "" {
+		if exEntry, ok := rt.sessions[excludeTokenHash]; ok {
+			excludeUserID = exEntry.userID
+			excludeKey = shareSessionDeviceKey(excludeTokenHash, exEntry.deviceID)
+		} else {
+			excludeKey = "t:" + excludeTokenHash
+		}
+	}
+	seen := make(map[string]struct{})
+	for hash, entry := range rt.sessions {
+		if entry.siteID != siteID {
+			continue
+		}
+		act := rt.activity[hash]
+		if act == nil || !act.isConsumingConcurrencySlot(now) {
+			continue
+		}
+		dk := shareSessionDeviceKey(hash, entry.deviceID)
+		if excludeKey != "" && dk == excludeKey && (excludeUserID == 0 || entry.userID == excludeUserID) {
+			continue
+		}
+		scopedKey := fmt.Sprintf("u:%d:%s", entry.userID, dk)
+		seen[scopedKey] = struct{}{}
+	}
+	return len(seen)
+}
+
+func shareSiteConcurrentStreamLimitMessage(siteName string, limit int) string {
+	name := strings.TrimSpace(siteName)
+	if name == "" {
+		return fmt.Sprintf("当前站点同时播放人数已达上限（最多 %d 路），请稍后再试或切换其他服务器", limit)
+	}
+	return fmt.Sprintf("站点「%s」同时播放人数已达上限（最多 %d 路），请稍后再试或切换其他服务器", name, limit)
 }
 
 func (rt *shareUserRuntime) checkConcurrentStreamLimit(userID int64, tokenHash string, now time.Time) (blocked bool, limit int) {

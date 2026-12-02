@@ -34,6 +34,8 @@ const shareText = ref('')
 const justCreated = ref(false)
 
 const selected = computed(() => users.value.find(u => u.id === selectedId.value) || null)
+const hasAdminOwner = computed(() => users.value.some(u => u.is_admin))
+const creatingAdminOwner = ref(false)
 const savingOrder = ref(false)
 const pointerSort = usePointerSort()
 let listLoadGen = 0
@@ -207,6 +209,28 @@ async function copyShare(user: ShareUser) {
   }
 }
 
+async function createAdminOwner() {
+  creatingAdminOwner.value = true
+  try {
+    const res = await shareApi.createAdminOwner()
+    await load(true)
+    if (res.user) {
+      selectedId.value = res.user.id
+      try {
+        shareText.value = (await shareApi.text(res.user.id)).text
+        justCreated.value = !!res.created
+        textOpen.value = true
+      } catch {
+        toast.success('管理员自用观影账号已创建')
+      }
+    }
+  } catch (error) {
+    toast.error(errorMessage(error, '创建管理员观影账号失败'))
+  } finally {
+    creatingAdminOwner.value = false
+  }
+}
+
 const FILTERS: { key: 'all' | ShareStatus; label: string }[] = [
   { key: 'all', label: '全部' },
   { key: 'active', label: STATUS_LABEL.active },
@@ -236,6 +260,14 @@ const FILTERS: { key: 'all' | ShareStatus; label: string }[] = [
         <div class="kpi-card"><dt>在线设备</dt><dd class="num">{{ online }}</dd></div>
         <div class="kpi-card"><dt>本周期流量</dt><dd class="num">{{ formatBytes(traffic) }}</dd></div>
       </dl>
+
+      <div v-if="!loading && !loadError && !hasAdminOwner" class="admin-owner-banner">
+        <div>
+          <strong>管理员自用观影账号</strong>
+          <p class="faint">一键生成带独立观影密码、自动跟随全部 Emby 站点的自用账号；若已自建观影账号，也可点开对应账号将其「设为管理员自用」。</p>
+        </div>
+        <UiButton variant="primary" size="sm" :loading="creatingAdminOwner" @click="createAdminOwner">一键创建管理员账号</UiButton>
+      </div>
 
       <div class="bento-table-card">
         <div class="toolbar">
@@ -304,6 +336,8 @@ const FILTERS: { key: 'all' | ShareStatus; label: string }[] = [
                 <span class="who">
                   <span class="who-top">
                     <span class="name">{{ user.username }}</span>
+                    <span v-if="user.is_admin" class="admin-chip">管理员</span>
+                    <span v-if="user.all_sites" class="all-sites-chip">全站点</span>
                     <span v-if="user.active_site_name || user.sites[0]?.site_name" class="emby-chip">
                       {{ user.active_site_name || user.sites[0]?.site_name }}
                     </span>
@@ -381,6 +415,44 @@ const FILTERS: { key: 'all' | ShareStatus; label: string }[] = [
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   overflow: hidden;
+}
+
+.admin-owner-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 14px 18px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+}
+.admin-owner-banner strong { display: block; font-size: 14px; font-weight: 600; }
+.admin-owner-banner p { margin: 3px 0 0; font-size: 12.5px; }
+.admin-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.all-sites-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--good-soft);
+  color: var(--good);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .toolbar {

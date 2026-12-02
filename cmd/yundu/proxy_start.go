@@ -110,20 +110,25 @@ func (pm *ProxyManager) StartSite(site Site) error {
 	if site.ImageCacheEnabled && pm.imageCacheRuntime != nil {
 		imageCacheState = pm.imageCacheRuntime.newSite(site.ID)
 	}
+	var directCache *directRedirectCache
+	if site.MainVideoStreamMode == mainVideoStreamModeDirect && site.DirectRedirectCacheSec > 0 {
+		directCache = newDirectRedirectCache(site.DirectRedirectCacheSec)
+	}
 	instanceCtx, instanceCancel := context.WithCancel(context.Background())
 	inst := &ProxyInstance{
-		Site:           site,
-		quota:          &trafficQuotaState{pm: pm},
-		startedAt:      time.Now(),
-		ctx:            instanceCtx,
-		cancel:         instanceCancel,
-		hijackedConns:  make(map[net.Conn]struct{}),
-		trustedProxies: append([]*net.IPNet(nil), pm.trustedProxies...),
-		dynamicState:   dynamicState,
-		failoverState:  newUpstreamFailoverState(),
-		progress:       nil,
-		pingCache:      pingCacheState,
-		imageCache:     imageCacheState,
+		Site:                site,
+		quota:               &trafficQuotaState{pm: pm},
+		startedAt:           time.Now(),
+		ctx:                 instanceCtx,
+		cancel:              instanceCancel,
+		hijackedConns:       make(map[net.Conn]struct{}),
+		trustedProxies:      append([]*net.IPNet(nil), pm.trustedProxies...),
+		dynamicState:        dynamicState,
+		failoverState:       newUpstreamFailoverState(),
+		progress:            nil,
+		pingCache:           pingCacheState,
+		imageCache:          imageCacheState,
+		directRedirectCache: directCache,
 	}
 	inst.quota.inst = inst
 	installed := false
@@ -254,6 +259,12 @@ func (pm *ProxyManager) StartSite(site Site) error {
 			// the shared path prefix here would send the client back to itself.
 			if site.MainVideoStreamMode == mainVideoStreamModeDirect && resp.Request != nil && mainVideoDirectFallbackTarget(resp.Request.Context()) != nil {
 				stripPanelSessionSetCookies(resp.Header)
+				if inst.directRedirectCache != nil && isEdgeRedirectStatus(resp.StatusCode) {
+					if key, _ := resp.Request.Context().Value(directRedirectCacheKeyContextKey{}).(string); key != "" {
+						inst.directRedirectCache.put(key, resp.StatusCode, resp.Header.Get("Location"), time.Now())
+						resp.Header.Set("X-Yundu-Direct-Cache", "MISS")
+					}
+				}
 				return nil
 			}
 			if resp.Request != nil && pm.shares != nil {
@@ -302,6 +313,7 @@ func (pm *ProxyManager) StartSite(site Site) error {
 				rebuildDynamicResponseHeaders(resp)
 				stripPanelSessionSetCookies(resp.Header)
 				prefixPathIngressResponse(resp, effectivePrefix, target.Path)
+				disableUpstreamProxyBufferingIfStreaming(resp)
 				return nil
 			}
 			stripPanelSessionSetCookies(resp.Header)
@@ -309,6 +321,7 @@ func (pm *ProxyManager) StartSite(site Site) error {
 			if err := prepareAssetCacheResponse(resp, pm.assetCache, site); err != nil {
 				return err
 			}
+			disableUpstreamProxyBufferingIfStreaming(resp)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -412,7 +425,11 @@ func (pm *ProxyManager) StartSite(site Site) error {
 			if blocked, reason := pm.edges.isClientBlocked(requestLogEntry.ClientIP); blocked {
 				msg := "当前运营商线路已禁止连接"
 				if reason == "non_mainland" {
-					msg = "当前地区（非中国大陆）已禁止连接，请关闭代理后重试"
+					if site.MainVideoStreamMode == mainVideoStreamModeDirect {
+						msg = "当前地区（非中国大陆）已禁止连接；直连站点请关闭全局代理，并将本域名与网盘域名加入直连规则后重试"
+					} else {
+						msg = "当前地区（非中国大陆）已禁止连接，请关闭代理后重试"
+					}
 				}
 				writeShareJSONError(w, http.StatusForbidden, msg)
 				return
@@ -423,6 +440,10 @@ func (pm *ProxyManager) StartSite(site Site) error {
 				writeShareJSONError(w, http.StatusForbidden, "当前客户端已被禁止连接")
 				return
 			}
+		}
+		if site.BlockDownload && isEmbyDownloadRequest(r) {
+			writeShareJSONError(w, http.StatusForbidden, "当前站点已禁止离线下载，请直接在线播放")
+			return
 		}
 		trafficMeter := newRequestTrafficMeter(inst)
 		defer trafficMeter.finish(time.Now())
@@ -488,10 +509,15 @@ func (pm *ProxyManager) StartSite(site Site) error {
 					if sessionExists && site.EdgePinnedNodeID <= 0 {
 						var blocked bool
 						var limit int
-						finishShareActivity, blocked, limit = pm.shares.acquireRequestActivity(edgeFullSession.userID, shareSessionHash, r, time.Now(), true)
+						var scope string
+						finishShareActivity, blocked, limit, scope = pm.shares.acquireRequestActivityForSite(edgeFullSession.userID, shareSessionHash, site, r, time.Now(), true)
 						if blocked {
 							handoffStatus = http.StatusTooManyRequests
-							handoffMsg = shareConcurrentStreamLimitMessage(limit)
+							if scope == "site" {
+								handoffMsg = shareSiteConcurrentStreamLimitMessage(site.Name, limit)
+							} else {
+								handoffMsg = shareConcurrentStreamLimitMessage(limit)
+							}
 						}
 					}
 				}
@@ -573,6 +599,19 @@ func (pm *ProxyManager) StartSite(site Site) error {
 		}
 
 		if site.MainVideoStreamMode == mainVideoStreamModeDirect && isMainVideoStreamRequest(r) {
+			if inst.directRedirectCache != nil {
+				cacheKey := directRedirectCacheKey(site.ID, shareSessionHash, requestLogEntry.ClientIP, r)
+				if statusCode, location, hit := inst.directRedirectCache.get(cacheKey, time.Now()); hit {
+					w.Header().Set("Location", location)
+					w.Header().Set("Cache-Control", "private, no-store")
+					w.Header().Set("X-Yundu-Direct-Cache", "HIT")
+					w.WriteHeader(statusCode)
+					return
+				}
+				if cacheKey != "" {
+					r = r.WithContext(context.WithValue(r.Context(), directRedirectCacheKeyContextKey{}, cacheKey))
+				}
+			}
 			directUpstream := target
 			if !isRedirectMode {
 				directUpstream = upstreamTargetForRequest(r, target, playbackTarget)

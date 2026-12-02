@@ -287,7 +287,10 @@ async function changePassword() {
             <div class="usage-label">本期已用流量</div>
             <div class="big num">{{ formatBytes(me.traffic_used) }}<span class="of">{{ me.traffic_quota ? ` / ${formatBytes(me.traffic_quota)}` : ' · 流量不限' }}</span></div>
             <div v-if="me.traffic_quota" class="pass-bar"><span :style="{ width: usagePct + '%' }" /></div>
-            <p class="pass-sub">{{ me.traffic_quota ? (me.next_reset_at ? `${me.next_reset_at} 自动清零` : '流量额度不会自动清零') : '畅享无限制观影' }}</p>
+            <p class="pass-sub">
+              {{ me.traffic_quota ? (me.next_reset_at ? `${me.next_reset_at} 自动清零` : '流量额度不会自动清零') : '畅享无限制观影' }}
+              <template v-if="me.servers?.some(s => (s.active || false) && s.direct_stream)"> · 当前首选服为直连免流（视频不计配额）</template>
+            </p>
           </div>
 
           <dl class="pass-facts">
@@ -303,7 +306,7 @@ async function changePassword() {
           <div>
             <strong>当前网络已被禁止连接 Emby</strong>
             <p v-if="me.network.block_reason === 'non_mainland'">
-              检测到当前访问来源为「{{ networkLabel }}」（非中国大陆 IP）。如果你开启了海外代理或 VPN，请先关闭或将本站点加入直连规则后再播放。
+              检测到当前访问来源为「{{ networkLabel }}」（非中国大陆 IP）。如果你开启了海外代理或 VPN，请先关闭全局代理，并将本站点{{ me.servers?.some(s => s.direct_stream) ? '及网盘域名（如 115.com）' : '' }}加入直连规则后再播放。
             </p>
             <p v-else>
               检测到当前运营商线路「{{ me.network.isp_label || networkLabel }}」已被管理员禁止接入，请联系分享人处理。
@@ -394,7 +397,7 @@ async function changePassword() {
                 </span>
                 <span class="rank num" :class="{ primary: index === 0 }">{{ index === 0 ? '首选' : `#${index + 1}` }}</span>
                 <div class="server-info">
-                  <span class="server-name">{{ server.name }}</span>
+                  <span class="server-name">{{ server.name }}<span v-if="server.direct_stream" class="direct-pill">直连免流</span></span>
                   <small v-if="server.active" class="server-state good"><span class="dot good" />当前生效中</small>
                   <small v-else-if="!server.enabled" class="faint">暂不可用</small>
                   <small v-else class="faint">拖到第 1 位即可无感切换</small>
@@ -677,6 +680,18 @@ h2 { margin: 0; font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; }
 .dm-source-item { display: flex; flex-direction: column; gap: 6px; }
 .dm-source-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .dm-source-name { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.direct-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--good-soft);
+  color: var(--good);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: middle;
+}
 .dm-guide {
   margin-top: 12px;
   padding: 10px 13px;

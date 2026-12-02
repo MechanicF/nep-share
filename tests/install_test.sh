@@ -1841,4 +1841,22 @@ COSIGN
     assert_eq '' "$COSIGN_BIN" 'temporary cosign path cleared'
 )
 
+# get_latest_version falls back to releases/latest redirect when GitHub API returns 403/empty.
+(
+    curl() {
+        case "$*" in
+            *api.github.com*)
+                return 22
+                ;;
+            *releases/latest*)
+                printf 'https://github.com/SonthyR/EMBY/releases/tag/v1.8.6'
+                return 0
+                ;;
+        esac
+        return 1
+    }
+    got_ver=$(get_latest_version)
+    assert_eq 'v1.8.6' "$got_ver" 'redirect fallback version on GitHub API 403'
+)
+
 echo 'installer tests passed'

@@ -19,6 +19,9 @@ export interface Site {
   path_prefix: string
   edge_routing_mode?: 'global' | 'master' | 'edge_full' | string
   edge_pinned_node_id?: number
+  max_concurrent_streams?: number
+  block_download?: boolean
+  direct_redirect_cache_sec?: number
   traffic_used?: number
   monthly_traffic?: number
   [key: string]: unknown
@@ -153,6 +156,8 @@ export interface ShareUser {
   route_url?: string
   note: string
   enabled: boolean
+  is_admin?: boolean
+  all_sites?: boolean
   expires_at: string
   traffic_quota: number
   traffic_used: number
@@ -182,6 +187,7 @@ export interface ShareUserInput {
   route_prefix: string
   note: string
   enabled: boolean
+  all_sites?: boolean
   expires_at: string
   traffic_quota: number
   max_devices: number

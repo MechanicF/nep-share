@@ -63,6 +63,7 @@ type ProxyInstance struct {
 	progress             *progressCoalescer
 	pingCache            *pingCache
 	imageCache           *imageCacheSite
+	directRedirectCache  *directRedirectCache
 	shareLogout          func(context.Context, string) error
 	shareLogin           func(context.Context, string, string, string, string, string) (string, string, int, error)
 	fetchSiteIcon        func(context.Context, string, string) ([]byte, string, error)

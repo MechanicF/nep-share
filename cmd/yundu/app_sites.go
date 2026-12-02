@@ -115,6 +115,9 @@ func (a *App) handleSites(w http.ResponseWriter, r *http.Request) {
 			AssetCacheRules            string                `json:"asset_cache_rules"`
 			Quota                      int64                 `json:"traffic_quota"`
 			SpeedLimit                 int                   `json:"speed_limit"`
+			MaxConcurrentStreams       int                   `json:"max_concurrent_streams"`
+			BlockDownload              bool                  `json:"block_download"`
+			DirectRedirectCacheSec     int                   `json:"direct_redirect_cache_sec"`
 		}
 		// Imports may contain up to 2 MB of CSV text, expanded by JSON escaping.
 		limit := int64(maxJSONBodyBytes)
@@ -365,6 +368,17 @@ func (a *App) handleSites(w http.ResponseWriter, r *http.Request) {
 			AssetCacheRules:               assetCacheConfig.AssetCacheRules,
 			TrafficQuota:                  req.Quota,
 			SpeedLimit:                    req.SpeedLimit,
+			MaxConcurrentStreams:          req.MaxConcurrentStreams,
+			BlockDownload:                 req.BlockDownload,
+			DirectRedirectCacheSec:        req.DirectRedirectCacheSec,
+		}
+		if _, normErr := normalizeSiteMaxConcurrentStreams(candidate.MaxConcurrentStreams); normErr != nil {
+			a.jsonErr(w, http.StatusBadRequest, normErr.Error())
+			return
+		}
+		if _, normErr := normalizeSiteDirectRedirectCacheSec(candidate.DirectRedirectCacheSec); normErr != nil {
+			a.jsonErr(w, http.StatusBadRequest, normErr.Error())
+			return
 		}
 		if dryRun, _ := r.Context().Value(siteCommandDryRunKey{}).(bool); dryRun {
 			a.jsonOK(w, candidate)
@@ -400,6 +414,7 @@ func (a *App) handleSites(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		a.reloadShareUsers()
 		a.jsonResponse(w, http.StatusCreated, site)
 
 	default:
@@ -627,6 +642,9 @@ func (a *App) handleSiteByID(w http.ResponseWriter, r *http.Request) {
 			AssetCacheRules            *string                `json:"asset_cache_rules"`
 			Quota                      *int64                 `json:"traffic_quota"`
 			SpeedLimit                 *int                   `json:"speed_limit"`
+			MaxConcurrentStreams       *int                   `json:"max_concurrent_streams"`
+			BlockDownload              *bool                  `json:"block_download"`
+			DirectRedirectCacheSec     *int                   `json:"direct_redirect_cache_sec"`
 		}
 		if err := decodeJSONBody(w, r, &req); err != nil {
 			a.jsonErr(w, 400, "invalid request")
@@ -968,6 +986,23 @@ func (a *App) handleSiteByID(w http.ResponseWriter, r *http.Request) {
 		}
 		candidate.TrafficQuota = quota
 		candidate.SpeedLimit = speedLimit
+		if req.MaxConcurrentStreams != nil {
+			candidate.MaxConcurrentStreams = *req.MaxConcurrentStreams
+		}
+		if req.BlockDownload != nil {
+			candidate.BlockDownload = *req.BlockDownload
+		}
+		if req.DirectRedirectCacheSec != nil {
+			candidate.DirectRedirectCacheSec = *req.DirectRedirectCacheSec
+		}
+		if _, normErr := normalizeSiteMaxConcurrentStreams(candidate.MaxConcurrentStreams); normErr != nil {
+			a.jsonErr(w, http.StatusBadRequest, normErr.Error())
+			return
+		}
+		if _, normErr := normalizeSiteDirectRedirectCacheSec(candidate.DirectRedirectCacheSec); normErr != nil {
+			a.jsonErr(w, http.StatusBadRequest, normErr.Error())
+			return
+		}
 		if err := validateSiteSettings(candidate.Name, candidate.ListenPort, candidate.TargetURL, candidate.PlaybackTargetURL, candidate.PlaybackMode, streamHostList, candidate.UAMode, candidate.CustomUserAgent, candidate.CustomClient, candidate.CustomVersion, candidate.TrafficQuota, candidate.SpeedLimit); err != nil {
 			a.jsonErr(w, http.StatusBadRequest, err.Error())
 			return

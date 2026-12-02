@@ -167,6 +167,10 @@ async function kickOne(session: ShareSession) {
 }
 async function remove() {
   const u = detail.value!
+  if (u.is_admin) {
+    toast.error('管理员自用账号受保护，请先取消管理员标记后再删除')
+    return
+  }
   if (!(await confirm({ title: `删除 ${u.username}？`, message: '在线设备会立刻断开。这个操作无法撤销。', confirmText: '删除', danger: true }))) return
   busy.value = 'delete'
   try {
@@ -177,6 +181,36 @@ async function remove() {
     toast.error(errorMessage(error))
   } finally {
     busy.value = ''
+  }
+}
+async function toggleAdminOwner() {
+  const u = detail.value
+  if (!u || busy.value) return
+  if (u.is_admin) {
+    if (
+      !(await confirm({
+        title: `取消 ${u.username} 的管理员自用标记？`,
+        message: '取消后该账号恢复为普通分享账号（保留当前密码与站点配置），可正常删除。',
+        confirmText: '取消标记',
+      }))
+    ) {
+      return
+    }
+    await run('admin-owner', () => shareApi.setAdminOwner(u.id, { is_admin: false }), '已取消管理员自用标记')
+    return
+  }
+  if (
+    !(await confirm({
+      title: `将 ${u.username} 设为管理员自用账号？`,
+      message: '会保留当前用户名、独立观影密码、历史流量与已登录设备，并自动开启「全部站点跟随」、永久有效、不限流不限设备且置顶保护。',
+      confirmText: '设为管理员自用',
+    }))
+  ) {
+    return
+  }
+  const ok = await run('admin-owner', () => shareApi.setAdminOwner(u.id, { is_admin: true, all_sites: true }), '已设为管理员自用账号')
+  if (ok && detail.value?.id === u.id) {
+    syncDraftSites(detail.value)
   }
 }
 async function copyPassword() {
@@ -196,6 +230,10 @@ function addDraftSite(site: Site) {
 
 function removeDraftSite(site: Site) {
   if (busy.value) return
+  if (detail.value?.all_sites) {
+    toast.error('已开启「自动跟随全部站点」，如需单独移出请先在编辑中关闭该开关')
+    return
+  }
   const remaining = draftSites.value.filter(s => s.site_id !== site.id)
   if (!remaining.length) {
     toast.error('至少保留一个源站')
@@ -308,6 +346,7 @@ async function saveSites() {
     <template #title>
       <div v-if="detail" class="title">
         <h2>{{ detail.username }}</h2>
+        <span v-if="detail.is_admin" class="admin-pill">管理员自用</span>
         <span class="status-pill" :class="STATUS_TONE[detail.status]">
           <span class="dot" :class="STATUS_TONE[detail.status]" />
           {{ STATUS_LABEL[detail.status] }}
@@ -365,7 +404,7 @@ async function saveSites() {
 
       <section class="block sites-block">
         <div class="block-head">
-          <h3>首选 Emby 服与源站优先级</h3>
+          <h3>首选 Emby 服与源站优先级<span v-if="detail.all_sites" class="all-sites-badge">全站点自动跟随</span></h3>
           <span class="faint hint">{{ assignedSites.length > 1 ? '按住拖拽排序 · 第 1 位为首选' : '点击下方可继续添加' }}</span>
         </div>
 
@@ -554,13 +593,14 @@ async function saveSites() {
       <section class="block">
         <h3>账号管理</h3>
         <div class="menu">
+          <button type="button" :disabled="!!busy" @click="toggleAdminOwner">{{ detail.is_admin ? '取消管理员自用标记' : '设为管理员自用账号' }}<ChevronRight /></button>
           <button type="button" :disabled="!!busy" @click="renew(30)">续期 30 天<ChevronRight /></button>
           <button type="button" :disabled="!!busy" @click="renew(365)">续期 1 年<ChevronRight /></button>
           <button type="button" :disabled="!!busy" @click="resetTraffic">清零已用流量<ChevronRight /></button>
           <button type="button" :disabled="!!busy" @click="resetDanmakuToken">重置弹幕链接<ChevronRight /></button>
           <button type="button" :disabled="!!busy || !detail.session_count" @click="kick">断开所有设备<ChevronRight /></button>
           <button type="button" :disabled="!!busy" @click="toggle">{{ detail.enabled ? '停用账号' : '启用账号' }}<ChevronRight /></button>
-          <button type="button" class="danger" :disabled="!!busy" @click="remove">删除账号<ChevronRight /></button>
+          <button v-if="!detail.is_admin" type="button" class="danger" :disabled="!!busy" @click="remove">删除账号<ChevronRight /></button>
         </div>
       </section>
     </template>
@@ -570,6 +610,30 @@ async function saveSites() {
 <style scoped>
 .title { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .title h2 { margin: 0; font-size: 17px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.all-sites-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: middle;
+}
 .status-pill {
   display: inline-flex;
   align-items: center;

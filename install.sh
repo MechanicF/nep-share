@@ -655,10 +655,32 @@ detect_platform() {
     printf '%s-%s\n' "$os" "$arch"
 }
 
+get_latest_version_from_redirect() {
+    local effective tag
+    effective=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 2 \
+        --connect-timeout 15 -fsSLI -o /dev/null -w '%{url_effective}' \
+        "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
+    case "$effective" in
+        */releases/tag/*)
+            tag="${effective##*/releases/tag/}"
+            tag="${tag%%\?*}"
+            tag="${tag%%#*}"
+            tag="${tag%/}"
+            printf '%s\n' "$tag"
+            ;;
+    esac
+}
+
 get_latest_version() {
-    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 \
+    local version
+    version=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 \
         --connect-timeout 15 -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
-        | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"//;s/".*//'
+        | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"//;s/".*//' || true)
+    if valid_version "$version"; then
+        printf '%s\n' "$version"
+        return 0
+    fi
+    get_latest_version_from_redirect
 }
 
 resolve_latest_version() {

@@ -59,7 +59,13 @@ const state = computed(() => {
         <div><dt>访问地址</dt><dd class="mono">{{ address || '入口未配置' }}</dd></div>
         <div><dt>回源</dt><dd class="mono">{{ site.target_url }}</dd></div>
         <div><dt>入口</dt><dd>{{ INGRESS_LABEL[mode] }}</dd></div>
-        <div v-if="site.main_video_stream_mode !== 'direct'"><dt>从机分流</dt><dd>{{ edgeRoutingText }}</dd></div>
+        <div v-if="site.main_video_stream_mode === 'direct'">
+          <dt>播放模式</dt>
+          <dd>直连（视频直连源站{{ Number(site.direct_redirect_cache_sec) > 0 ? ` · 302 缓存 ${site.direct_redirect_cache_sec}s` : '' }}）</dd>
+        </div>
+        <div v-else><dt>从机分流</dt><dd>{{ edgeRoutingText }}</dd></div>
+        <div v-if="Number(site.max_concurrent_streams) > 0"><dt>全站并发</dt><dd>最多 {{ site.max_concurrent_streams }} 路（暂停自动释放）</dd></div>
+        <div v-if="site.block_download"><dt>离线下载</dt><dd>已禁止</dd></div>
         <div><dt>客户端身份</dt><dd>{{ UA_LABEL[String(site.ua_mode)] || site.ua_mode }}</dd></div>
         <div>
           <dt>延迟</dt>

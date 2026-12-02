@@ -33,6 +33,8 @@ type ShareUser struct {
 	RouteURL         string               `json:"route_url,omitempty"`
 	Note             string               `json:"note"`
 	Enabled          bool                 `json:"enabled"`
+	IsAdmin          bool                 `json:"is_admin,omitempty"`
+	AllSites         bool                 `json:"all_sites,omitempty"`
 	ExpiresAt        string               `json:"expires_at"`
 	TrafficQuota     int64                `json:"traffic_quota"`
 	TrafficUsed      int64                `json:"traffic_used"`
@@ -67,6 +69,7 @@ type ShareUserInput struct {
 	RoutePrefix  string               `json:"route_prefix"`
 	Note         string               `json:"note"`
 	Enabled      *bool                `json:"enabled"`
+	AllSites     *bool                `json:"all_sites,omitempty"`
 	ExpiresAt    string               `json:"expires_at"`
 	TrafficQuota         int64                `json:"traffic_quota"`
 	MaxDevices           int                  `json:"max_devices"`
@@ -91,13 +94,15 @@ func (d *DB) getShareUser(id int64) (*storedShareUser, error) {
 
 func (d *DB) getShareUserWhere(where string, arg any) (*storedShareUser, error) {
 	var item storedShareUser
-	var enabled int
-	err := d.db.QueryRow(`SELECT id, username, password_ciphertext, route_prefix, note, enabled, expires_at, traffic_quota, traffic_used, max_devices, max_concurrent_streams, traffic_reset_day, speed_limit, portal_token, danmaku_token, COALESCE(created_at, ''), COALESCE(updated_at, ''), last_watched_at_ms FROM share_users WHERE `+where, arg).
-		Scan(&item.ID, &item.Username, &item.passwordCiphertext, &item.RoutePrefix, &item.Note, &enabled, &item.ExpiresAt, &item.TrafficQuota, &item.TrafficUsed, &item.MaxDevices, &item.MaxConcurrentStreams, &item.ResetDay, &item.SpeedLimit, &item.portalToken, &item.danmakuToken, &item.CreatedAt, &item.UpdatedAt, &item.lastWatchedMS)
+	var enabled, isAdmin, allSites int
+	err := d.db.QueryRow(`SELECT id, username, password_ciphertext, route_prefix, note, enabled, is_admin, all_sites, expires_at, traffic_quota, traffic_used, max_devices, max_concurrent_streams, traffic_reset_day, speed_limit, portal_token, danmaku_token, COALESCE(created_at, ''), COALESCE(updated_at, ''), last_watched_at_ms FROM share_users WHERE `+where, arg).
+		Scan(&item.ID, &item.Username, &item.passwordCiphertext, &item.RoutePrefix, &item.Note, &enabled, &isAdmin, &allSites, &item.ExpiresAt, &item.TrafficQuota, &item.TrafficUsed, &item.MaxDevices, &item.MaxConcurrentStreams, &item.ResetDay, &item.SpeedLimit, &item.portalToken, &item.danmakuToken, &item.CreatedAt, &item.UpdatedAt, &item.lastWatchedMS)
 	if err != nil {
 		return nil, err
 	}
 	item.Enabled = enabled != 0
+	item.IsAdmin = isAdmin != 0
+	item.AllSites = allSites != 0
 	sites, err := d.shareUserSites(item.ID)
 	if err != nil {
 		return nil, err
@@ -131,7 +136,7 @@ func (d *DB) shareUserSites(id int64) ([]ShareUserSite, error) {
 }
 
 func (d *DB) listShareUserIDs() ([]int64, error) {
-	rows, err := d.db.Query(`SELECT id FROM share_users ORDER BY sort_order ASC, id ASC`)
+	rows, err := d.db.Query(`SELECT id FROM share_users ORDER BY is_admin DESC, sort_order ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +239,14 @@ func (a *App) normalizeShareUserInput(input ShareUserInput, excludeID int64, cre
 	if input.ResetDay < 0 || input.ResetDay > 28 {
 		return input, errors.New("流量重置日应为 1–28，0 表示不自动重置")
 	}
-	if len(input.Sites) == 0 {
+	allSites := input.AllSites != nil && *input.AllSites
+	if !allSites && excludeID > 0 && input.AllSites == nil {
+		var cur int
+		if err := a.db.db.QueryRow(`SELECT all_sites FROM share_users WHERE id=?`, excludeID).Scan(&cur); err == nil && cur != 0 {
+			allSites = true
+		}
+	}
+	if len(input.Sites) == 0 && !allSites {
 		return input, errors.New("请至少选择一个可用站点")
 	}
 	if len(input.Sites) > 500 {
@@ -289,6 +301,10 @@ func (a *App) saveShareUser(id int64, input ShareUserInput) (int64, error) {
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
+	allSites := false
+	if input.AllSites != nil {
+		allSites = *input.AllSites
+	}
 	// A new or changed reset day starts counting from the current cycle, so
 	// saving the form never wipes usage on the spot.
 	resetPeriod, _ := shareResetPeriod(time.Now().In(a.db.shareLocation()), input.ResetDay)
@@ -311,8 +327,8 @@ func (a *App) saveShareUser(id int64, input ShareUserInput) (int64, error) {
 		}
 		var maxOrder int
 		_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM share_users`).Scan(&maxOrder)
-		result, err := tx.Exec(`INSERT INTO share_users(username, password_hash, password_ciphertext, route_prefix, note, enabled, expires_at, traffic_quota, max_devices, max_concurrent_streams, speed_limit, traffic_reset_day, traffic_reset_period, portal_token, danmaku_token, sort_order) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			input.Username, string(hash), cipher, input.RoutePrefix, input.Note, sqliteBool(enabled), input.ExpiresAt, input.TrafficQuota, input.MaxDevices, input.MaxConcurrentStreams, input.SpeedLimit, input.ResetDay, resetPeriod, portalToken, danmakuToken, maxOrder+1)
+		result, err := tx.Exec(`INSERT INTO share_users(username, password_hash, password_ciphertext, route_prefix, note, enabled, all_sites, expires_at, traffic_quota, max_devices, max_concurrent_streams, speed_limit, traffic_reset_day, traffic_reset_period, portal_token, danmaku_token, sort_order) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			input.Username, string(hash), cipher, input.RoutePrefix, input.Note, sqliteBool(enabled), sqliteBool(allSites), input.ExpiresAt, input.TrafficQuota, input.MaxDevices, input.MaxConcurrentStreams, input.SpeedLimit, input.ResetDay, resetPeriod, portalToken, danmakuToken, maxOrder+1)
 		if err != nil {
 			if isSQLiteUniqueConstraintError(err) {
 				if strings.Contains(err.Error(), "route_prefix") {
@@ -327,15 +343,18 @@ func (a *App) saveShareUser(id int64, input ShareUserInput) (int64, error) {
 			return 0, err
 		}
 	} else {
-		if input.Enabled == nil {
-			var current int
-			if err := tx.QueryRow(`SELECT enabled FROM share_users WHERE id=?`, id).Scan(&current); err != nil {
-				return 0, err
-			}
-			enabled = current != 0
+		var currentEnabled, currentAllSites int
+		if err := tx.QueryRow(`SELECT enabled, all_sites FROM share_users WHERE id=?`, id).Scan(&currentEnabled, &currentAllSites); err != nil {
+			return 0, err
 		}
-		result, err := tx.Exec(`UPDATE share_users SET username=?, route_prefix=?, note=?, enabled=?, expires_at=?, traffic_quota=?, max_devices=?, max_concurrent_streams=?, speed_limit=?, traffic_reset_period=CASE WHEN traffic_reset_day<>? THEN ? ELSE traffic_reset_period END, traffic_reset_day=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
-			input.Username, input.RoutePrefix, input.Note, sqliteBool(enabled), input.ExpiresAt, input.TrafficQuota, input.MaxDevices, input.MaxConcurrentStreams, input.SpeedLimit, input.ResetDay, resetPeriod, input.ResetDay, id)
+		if input.Enabled == nil {
+			enabled = currentEnabled != 0
+		}
+		if input.AllSites == nil {
+			allSites = currentAllSites != 0
+		}
+		result, err := tx.Exec(`UPDATE share_users SET username=?, route_prefix=?, note=?, enabled=?, all_sites=?, expires_at=?, traffic_quota=?, max_devices=?, max_concurrent_streams=?, speed_limit=?, traffic_reset_period=CASE WHEN traffic_reset_day<>? THEN ? ELSE traffic_reset_period END, traffic_reset_day=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
+			input.Username, input.RoutePrefix, input.Note, sqliteBool(enabled), sqliteBool(allSites), input.ExpiresAt, input.TrafficQuota, input.MaxDevices, input.MaxConcurrentStreams, input.SpeedLimit, input.ResetDay, resetPeriod, input.ResetDay, id)
 		if err != nil {
 			if isSQLiteUniqueConstraintError(err) {
 				if strings.Contains(err.Error(), "route_prefix") {
@@ -361,12 +380,19 @@ func (a *App) saveShareUser(id int64, input ShareUserInput) (int64, error) {
 				return 0, err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM share_user_sites WHERE share_user_id=?`, id); err != nil {
-			return 0, err
+		if len(input.Sites) > 0 || !allSites {
+			if _, err := tx.Exec(`DELETE FROM share_user_sites WHERE share_user_id=?`, id); err != nil {
+				return 0, err
+			}
 		}
 	}
 	for index, site := range input.Sites {
 		if _, err := tx.Exec(`INSERT INTO share_user_sites(share_user_id, site_id, site_account_id, sort_order) VALUES(?,?,?,?)`, id, site.SiteID, site.SiteAccountID, index+1); err != nil {
+			return 0, err
+		}
+	}
+	if allSites {
+		if err := syncAllSitesShareUserTx(tx, id); err != nil {
 			return 0, err
 		}
 	}
@@ -490,7 +516,11 @@ func formatShareBytes(value int64) string {
 func (a *App) shareUserText(item *storedShareUser, origin string) (string, error) {
 	view := a.shareUserView(item, true, origin)
 	var builder strings.Builder
-	builder.WriteString("【Emby 分享账号】\n")
+	if view.IsAdmin {
+		builder.WriteString("【Emby 管理员自用账号】\n")
+	} else {
+		builder.WriteString("【Emby 分享账号】\n")
+	}
 	builder.WriteString("用户名：" + view.Username + "\n")
 	if view.Password != "" {
 		builder.WriteString("密码：" + view.Password + "\n")
@@ -808,6 +838,10 @@ func (a *App) handleShareUserByID(w http.ResponseWriter, r *http.Request) {
 			}
 			a.jsonOK(w, a.shareUserView(updated, true, a.shareTextOrigin(r)))
 		case http.MethodDelete:
+			if item.IsAdmin {
+				a.jsonErr(w, http.StatusBadRequest, "管理员自用账号受保护，不能直接删除；如需删除请先取消管理员自用标记")
+				return
+			}
 			if shares != nil {
 				_, _ = shares.revokeSessions(id, 0, nil)
 			}
@@ -899,6 +933,37 @@ func (a *App) handleShareUserByID(w http.ResponseWriter, r *http.Request) {
 		updated, err := a.db.getShareUser(id)
 		if err != nil {
 			a.jsonErr(w, http.StatusInternalServerError, "分享账号读取失败")
+			return
+		}
+		view := a.shareUserView(updated, true, a.shareTextOrigin(r))
+		if shares != nil {
+			if sessions, err := shares.listSessions(id); err == nil {
+				view.Sessions = sessions
+			}
+		}
+		a.jsonOK(w, view)
+	case "admin-owner":
+		if r.Method != http.MethodPost {
+			a.jsonErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			IsAdmin  *bool `json:"is_admin"`
+			AllSites *bool `json:"all_sites"`
+		}
+		if r.Body != nil && r.ContentLength != 0 {
+			if err := decodeJSONBody(w, r, &req); err != nil {
+				a.jsonErr(w, http.StatusBadRequest, "invalid request")
+				return
+			}
+		}
+		targetAdmin := true
+		if req.IsAdmin != nil {
+			targetAdmin = *req.IsAdmin
+		}
+		updated, err := a.setShareUserAdminOwner(id, targetAdmin, req.AllSites)
+		if err != nil {
+			a.jsonErr(w, http.StatusInternalServerError, "更新管理员自用标记失败")
 			return
 		}
 		view := a.shareUserView(updated, true, a.shareTextOrigin(r))

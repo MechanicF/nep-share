@@ -23,6 +23,7 @@ const form = reactive({
   routePrefix: '',
   note: '',
   enabled: true,
+  allSites: false,
   expires: '',
   quotaGB: '' as string | number,
   resetDay: 0,
@@ -181,6 +182,7 @@ watch(
       routePrefix: (user?.route_prefix || '').replace(/^\/+/, ''),
       note: user?.note || '',
       enabled: user ? user.enabled : true,
+      allSites: !!user?.all_sites,
       expires: dateOnly(user?.expires_at),
       quotaGB: user && user.traffic_quota > 0 ? +(user.traffic_quota / GB).toFixed(2) : '',
       resetDay: user?.traffic_reset_day || 0,
@@ -234,7 +236,7 @@ function validate(): ShareUserInput | null {
   const speed = toInt(form.speed)
   if (!Number.isInteger(speed) || speed < 0 || speed > 100000) errors.speed = '0–100000 的整数'
   const sites = assignedSites.value.map(s => ({ site_id: s.id, site_account_id: selected[s.id].account || 0 }))
-  if (!sites.length) errors.sites = '至少选择一个站点'
+  if (!sites.length && !form.allSites) errors.sites = '至少选择一个站点'
   if (Object.keys(errors).length) return null
   return {
     username,
@@ -242,6 +244,7 @@ function validate(): ShareUserInput | null {
     route_prefix: segment ? `/${segment}` : '',
     note: form.note.trim(),
     enabled: form.enabled,
+    all_sites: form.allSites,
     expires_at: form.expires,
     traffic_quota: Math.round(quota * GB),
     max_devices: devices,
@@ -276,7 +279,12 @@ async function save() {
         <UiField label="用户名" for="su-name" :error="errors.username">
           <input id="su-name" v-model="form.username" class="input" maxlength="64" autocapitalize="none" spellcheck="false" autocomplete="off" :autofocus="!editing" />
         </UiField>
-        <UiField label="密码" for="su-pass" :error="errors.password" :help="editing ? '留空则不修改。修改后已登录的设备会掉线。' : '留空会自动生成。'">
+        <UiField
+          :label="user?.is_admin ? '独立观影密码' : '密码'"
+          for="su-pass"
+          :error="errors.password"
+          :help="user?.is_admin ? '与面板后台密码隔离，修改后台密码不会踢掉播放器；留空则不修改。' : editing ? '留空则不修改。修改后已登录的设备会掉线。' : '留空会自动生成。'"
+        >
           <div class="with-btn">
             <input id="su-pass" v-model="form.password" class="input mono" maxlength="72" autocapitalize="none" spellcheck="false" autocomplete="off" :placeholder="editing ? '不修改' : '自动生成'" />
             <UiButton icon aria-label="随机生成密码" title="随机生成" @click="randomPassword"><Dices /></UiButton>
@@ -334,7 +342,12 @@ async function save() {
 
       <fieldset>
         <legend>可用 Emby 源站（按住拖拽排序，首位为默认首选）</legend>
-        <p v-if="!sites.length" class="faint">还没有站点。</p>
+        <UiSwitch
+          v-model="form.allSites"
+          label="自动跟随全部站点"
+          description="开启后自动拥有全部现有站点，后续新增 Emby 站点也会自动加入，无需手动补勾"
+        />
+        <p v-if="!sites.length" class="faint">还没有站点{{ form.allSites ? '，添加首个站点后会自动关联。' : '。' }}</p>
 
         <div
           v-if="assignedSites.length"

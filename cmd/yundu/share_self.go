@@ -157,11 +157,12 @@ func (a *App) handleShareSelfLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 type shareSelfSite struct {
-	SiteID    int64    `json:"site_id"`
-	Name      string   `json:"name"`
-	Enabled   bool     `json:"enabled"`
-	Active    bool     `json:"active"`
-	Addresses []string `json:"addresses"`
+	SiteID       int64    `json:"site_id"`
+	Name         string   `json:"name"`
+	Enabled      bool     `json:"enabled"`
+	Active       bool     `json:"active"`
+	DirectStream bool     `json:"direct_stream,omitempty"`
+	Addresses    []string `json:"addresses"`
 }
 
 type shareSelfNetwork struct {
@@ -286,11 +287,12 @@ func (a *App) buildShareSelfView(user *storedShareUser, r *http.Request) shareSe
 			addresses = a.siteProxyLinesFrom(*site, origin)
 		}
 		view.Servers = append(view.Servers, shareSelfSite{
-			SiteID:    site.ID,
-			Name:      site.Name,
-			Enabled:   site.Enabled,
-			Active:    assigned.Active,
-			Addresses: addresses,
+			SiteID:       site.ID,
+			Name:         site.Name,
+			Enabled:      site.Enabled,
+			Active:       assigned.Active,
+			DirectStream: site.MainVideoStreamMode == mainVideoStreamModeDirect,
+			Addresses:    addresses,
 		})
 	}
 	for i := range view.Sites {

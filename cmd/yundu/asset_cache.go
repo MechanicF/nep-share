@@ -96,6 +96,21 @@ func assetCacheTargetURL(r *http.Request, upstream *url.URL) *url.URL {
 	return &target
 }
 
+var assetCacheSubtitleExtensions = map[string]bool{
+	".srt": true, ".ass": true, ".ssa": true, ".vtt": true,
+	".sub": true, ".sup": true, ".ttml": true, ".smi": true,
+	".lrc": true, ".idx": true,
+}
+
+func isEmbySubtitlePath(rawPath string) bool {
+	lower := strings.ToLower(strings.TrimSpace(rawPath))
+	if !strings.Contains(lower, "/subtitles/") {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(lower))
+	return assetCacheSubtitleExtensions[ext]
+}
+
 func assetCacheRequestEligible(site Site, r *http.Request, target *url.URL) bool {
 	if !site.AssetCacheEnabled || r == nil || target == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		return false
@@ -104,7 +119,10 @@ func assetCacheRequestEligible(site Site, r *http.Request, target *url.URL) bool
 		return false
 	}
 	ext := strings.ToLower(filepath.Ext(target.Path))
-	return !assetCacheBlockedExtensions[ext] && assetCacheRuleMatches(site.AssetCacheRules, target)
+	if assetCacheBlockedExtensions[ext] {
+		return false
+	}
+	return assetCacheRuleMatches(site.AssetCacheRules, target) || isEmbySubtitlePath(target.Path)
 }
 
 func assetCacheIdentity(r *http.Request) string {
@@ -334,6 +352,14 @@ func assetCacheResponseEligible(resp *http.Response, body []byte) bool {
 	mediaType = strings.ToLower(mediaType)
 	if strings.HasPrefix(mediaType, "video/") || strings.HasPrefix(mediaType, "audio/") || strings.Contains(mediaType, "mpegurl") || mediaType == "application/dash+xml" {
 		return false
+	}
+	if resp.Request != nil && resp.Request.URL != nil && isEmbySubtitlePath(resp.Request.URL.Path) {
+		switch mediaType {
+		case "", "text/plain", "text/vtt", "text/srt", "text/x-ssa", "text/xml",
+			"application/x-subrip", "application/x-ssa", "application/ttml+xml",
+			"application/octet-stream":
+			return true
+		}
 	}
 	return strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "font/") || mediaType == "text/css" || strings.Contains(mediaType, "javascript") || mediaType == "application/wasm" || mediaType == "application/font-woff"
 }

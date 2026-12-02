@@ -104,6 +104,8 @@ func ensureShareUserSchema(ctx context.Context, conn *sql.Conn) error {
 		{"share_users", "speed_limit", "ALTER TABLE share_users ADD COLUMN speed_limit INTEGER NOT NULL DEFAULT 0"},
 		{"share_users", "route_prefix", "ALTER TABLE share_users ADD COLUMN route_prefix TEXT NOT NULL DEFAULT ''"},
 		{"share_users", "sort_order", "ALTER TABLE share_users ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"},
+		{"share_users", "is_admin", "ALTER TABLE share_users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0"},
+		{"share_users", "all_sites", "ALTER TABLE share_users ADD COLUMN all_sites INTEGER NOT NULL DEFAULT 0"},
 		{"share_user_sites", "sort_order", "ALTER TABLE share_user_sites ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"},
 		{"share_user_sessions", "device_id", "ALTER TABLE share_user_sessions ADD COLUMN device_id TEXT NOT NULL DEFAULT ''"},
 		{"share_user_sessions", "site_account_id", "ALTER TABLE share_user_sessions ADD COLUMN site_account_id INTEGER NOT NULL DEFAULT 0"},
@@ -180,16 +182,20 @@ func (d *DB) shareLocation() *time.Location {
 // ---------------------------------------------------------------------------
 // Runtime state
 
+const directStreamNodeLabel = "直连"
+
 var (
-	shareStreamIdleTimeout  = 25 * time.Second
-	sharePlayingIdleTimeout = 90 * time.Second
-	shareDrainSweepInterval = 5 * time.Second
+	shareStreamIdleTimeout      = 25 * time.Second
+	sharePlayingIdleTimeout     = 90 * time.Second
+	sharePausedConcurrencyGrace = 150 * time.Second
+	shareDrainSweepInterval     = 5 * time.Second
 )
 
 type shareSessionActivity struct {
 	activeStreams  int
 	playing        bool
 	lastPlaybackAt time.Time
+	pausedSince    time.Time
 	lastNodeID     int64
 	hasNode        bool
 	lastNodeName   string
@@ -218,6 +224,24 @@ func (a *shareSessionActivity) isWatching(now time.Time) bool {
 		return true
 	}
 	return false
+}
+
+// isConsumingConcurrencySlot reports whether this session should count toward
+// concurrent playback limits. A session paused continuously beyond
+// sharePausedConcurrencyGrace with no active media transfer releases its slot
+// so idle paused players (such as SenPlayer sending IsPaused:true heartbeats)
+// do not block other viewers.
+func (a *shareSessionActivity) isConsumingConcurrencySlot(now time.Time) bool {
+	if !a.isWatching(now) {
+		return false
+	}
+	if a.activeStreams > 0 {
+		return true
+	}
+	if !a.pausedSince.IsZero() && now.Sub(a.pausedSince) >= sharePausedConcurrencyGrace {
+		return false
+	}
+	return true
 }
 
 type shareSessionEntry struct {
@@ -363,6 +387,7 @@ func (rt *shareUserRuntime) reload() error {
 	}
 	rt.sessionStoreMu.Lock()
 	defer rt.sessionStoreMu.Unlock()
+	_ = rt.db.syncAllSitesShareUsers()
 	type row struct {
 		id                                       int64
 		username, hash, routePrefix, expires     string
@@ -995,9 +1020,14 @@ func (rt *shareUserRuntime) resolveShareRouteTarget(userID int64, r *http.Reques
 // rt.mu.Lock() acquisition so simultaneous playback starts from different
 // devices cannot both bypass a 1-stream cap.
 func (rt *shareUserRuntime) acquireRequestActivity(userID int64, tokenHash string, r *http.Request, now time.Time, checkLimit bool) (func(), bool, int) {
+	finish, blocked, limit, _ := rt.acquireRequestActivityForSite(userID, tokenHash, Site{}, r, now, checkLimit)
+	return finish, blocked, limit
+}
+
+func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHash string, site Site, r *http.Request, now time.Time, checkLimit bool) (func(), bool, int, string) {
 	noop := func() {}
 	if rt == nil || tokenHash == "" {
-		return noop, false, 0
+		return noop, false, 0, ""
 	}
 	isStart := isSharePlaybackStartRequest(r)
 	isProgress := isSharePlaybackProgressRequest(r)
@@ -1005,7 +1035,7 @@ func (rt *shareUserRuntime) acquireRequestActivity(userID int64, tokenHash strin
 	isMedia := isShareActiveMediaRequest(r)
 	shouldCheckLimit := checkLimit && userID > 0 && (isMedia || isStart)
 	if !shouldCheckLimit && !isStart && !isProgress && !isStopped && !isMedia {
-		return noop, false, 0
+		return noop, false, 0, ""
 	}
 	masterName := rt.masterNodeName()
 	if now.IsZero() {
@@ -1018,13 +1048,21 @@ func (rt *shareUserRuntime) acquireRequestActivity(userID int64, tokenHash strin
 			if otherPlaying >= state.maxConcurrentStreams {
 				limit := state.maxConcurrentStreams
 				rt.mu.Unlock()
-				return noop, true, limit
+				return noop, true, limit, "user"
+			}
+		}
+		if site.ID > 0 && site.MaxConcurrentStreams > 0 {
+			otherSitePlaying := rt.activeStreamCountForSiteLocked(site.ID, tokenHash, now)
+			if otherSitePlaying >= site.MaxConcurrentStreams {
+				limit := site.MaxConcurrentStreams
+				rt.mu.Unlock()
+				return noop, true, limit, "site"
 			}
 		}
 	}
 	if !isStart && !isProgress && !isStopped && !isMedia {
 		rt.mu.Unlock()
-		return noop, false, 0
+		return noop, false, 0, ""
 	}
 	act := rt.activity[tokenHash]
 	if act == nil {
@@ -1034,20 +1072,37 @@ func (rt *shareUserRuntime) acquireRequestActivity(userID int64, tokenHash strin
 	if isStart || isProgress {
 		act.playing = true
 		act.lastPlaybackAt = now
+		if site.MainVideoStreamMode == mainVideoStreamModeDirect {
+			act.lastNodeName = directStreamNodeLabel
+		}
 	}
 	if isStart || isMedia {
 		act.edgeFullStopped = false
+		act.pausedSince = time.Time{}
+	}
+	if isProgress {
+		if report, ok := r.Context().Value(playbackTitleReportKey{}).(playbackTitleReport); ok && report.paused != nil {
+			if *report.paused {
+				if act.pausedSince.IsZero() {
+					act.pausedSince = now
+				}
+			} else {
+				act.pausedSince = time.Time{}
+			}
+		}
 	}
 	if isMedia {
 		act.activeStreams++
 		act.lastPlaybackAt = now
-		if act.lastNodeName == "" {
+		if site.MainVideoStreamMode == mainVideoStreamModeDirect {
+			act.lastNodeName = directStreamNodeLabel
+		} else if act.lastNodeName == "" {
 			act.lastNodeName = masterName
 		}
 	}
 	rt.mu.Unlock()
 	if !isMedia && !isStopped {
-		return noop, false, 0
+		return noop, false, 0, ""
 	}
 	return func() {
 		revokeNow := false
@@ -1073,6 +1128,7 @@ func (rt *shareUserRuntime) acquireRequestActivity(userID int64, tokenHash strin
 					return
 				}
 				act.playing = false
+				act.pausedSince = time.Time{}
 				if act.activeStreams == 0 {
 					act.lastPlaybackAt = time.Time{}
 					act.hasNode = false
@@ -1098,7 +1154,7 @@ func (rt *shareUserRuntime) acquireRequestActivity(userID int64, tokenHash strin
 		if revokeNow {
 			_ = rt.revokeByHash(tokenHash)
 		}
-	}, false, 0
+	}, false, 0, ""
 }
 
 func (rt *shareUserRuntime) beginRequestActivity(tokenHash string, r *http.Request) func() {
@@ -1485,9 +1541,13 @@ func (rt *shareUserRuntime) intercept(w http.ResponseWriter, r *http.Request, si
 		if site.EdgeRoutingMode == edgeRoutingModeEdgeFull && site.EdgePinnedNodeID <= 0 {
 			return r, nil, state, hash, noop, false
 		}
-		finish, blocked, limit := rt.acquireRequestActivity(entry.userID, hash, r, now, true)
+		finish, blocked, limit, scope := rt.acquireRequestActivityForSite(entry.userID, hash, site, r, now, true)
 		if blocked {
-			writeShareJSONError(w, http.StatusTooManyRequests, shareConcurrentStreamLimitMessage(limit))
+			msg := shareConcurrentStreamLimitMessage(limit)
+			if scope == "site" {
+				msg = shareSiteConcurrentStreamLimitMessage(site.Name, limit)
+			}
+			writeShareJSONError(w, http.StatusTooManyRequests, msg)
 			return r, nil, nil, "", noop, true
 		}
 		return r, nil, state, hash, finish, false
@@ -1527,9 +1587,13 @@ func (rt *shareUserRuntime) intercept(w http.ResponseWriter, r *http.Request, si
 		if site.EdgeRoutingMode == edgeRoutingModeEdgeFull && site.EdgePinnedNodeID <= 0 && tokenHash != "" {
 			return r, nil, state, tokenHash, noop, false
 		}
-		finish, blocked, limit := rt.acquireRequestActivity(userID, tokenHash, r, now, isShareActiveMediaRequest(r))
+		finish, blocked, limit, scope := rt.acquireRequestActivityForSite(userID, tokenHash, site, r, now, isShareActiveMediaRequest(r))
 		if blocked {
-			writeShareJSONError(w, http.StatusTooManyRequests, shareConcurrentStreamLimitMessage(limit))
+			msg := shareConcurrentStreamLimitMessage(limit)
+			if scope == "site" {
+				msg = shareSiteConcurrentStreamLimitMessage(site.Name, limit)
+			}
+			writeShareJSONError(w, http.StatusTooManyRequests, msg)
 			return r, nil, nil, "", noop, true
 		}
 		return r, nil, state, tokenHash, finish, false
@@ -2106,15 +2170,17 @@ func (rt *shareUserRuntime) lookupSessionRegion(clientIP string) string {
 }
 
 func (rt *shareUserRuntime) listSessions(userID int64) ([]shareStoredSession, error) {
-	rows, err := rt.db.db.Query(`SELECT s.token_hash, s.token_ciphertext, s.upstream_token_ciphertext, s.site_id, COALESCE(t.name, ''), s.device_id, s.device_name, s.client, s.client_ip, s.egress_node_id, COALESCE(s.created_at, ''), COALESCE(s.last_seen_at, '') FROM share_user_sessions s LEFT JOIN sites t ON t.id=s.site_id WHERE s.share_user_id=? ORDER BY s.last_seen_at DESC`, userID)
+	rows, err := rt.db.db.Query(`SELECT s.token_hash, s.token_ciphertext, s.upstream_token_ciphertext, s.site_id, COALESCE(t.name, ''), COALESCE(t.main_video_stream_mode, 'proxy'), s.device_id, s.device_name, s.client, s.client_ip, s.egress_node_id, COALESCE(s.created_at, ''), COALESCE(s.last_seen_at, '') FROM share_user_sessions s LEFT JOIN sites t ON t.id=s.site_id WHERE s.share_user_id=? ORDER BY s.last_seen_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := make([]shareStoredSession, 0)
+	streamModes := make([]string, 0)
 	for rows.Next() {
 		var item shareStoredSession
-		if err := rows.Scan(&item.TokenHash, &item.ciphertext, &item.upstreamCiphertext, &item.SiteID, &item.SiteName, &item.DeviceID, &item.DeviceName, &item.Client, &item.ClientIP, &item.egressNodeID, &item.CreatedAt, &item.LastSeenAt); err != nil {
+		var streamMode string
+		if err := rows.Scan(&item.TokenHash, &item.ciphertext, &item.upstreamCiphertext, &item.SiteID, &item.SiteName, &streamMode, &item.DeviceID, &item.DeviceName, &item.Client, &item.ClientIP, &item.egressNodeID, &item.CreatedAt, &item.LastSeenAt); err != nil {
 			return nil, err
 		}
 		item.SessionID = item.TokenHash
@@ -2122,6 +2188,7 @@ func (rt *shareUserRuntime) listSessions(userID int64) ([]shareStoredSession, er
 			item.lastSeen = parsed
 		}
 		result = append(result, item)
+		streamModes = append(streamModes, streamMode)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2141,7 +2208,9 @@ func (rt *shareUserRuntime) listSessions(userID int64) ([]shareStoredSession, er
 		if act := rt.activity[result[i].TokenHash]; act != nil {
 			result[i].Draining = act.draining
 			result[i].Playing = act.isWatching(now)
-			if act.lastNodeName != "" {
+			if streamModes[i] == mainVideoStreamModeDirect && result[i].Playing {
+				result[i].NodeName = directStreamNodeLabel
+			} else if act.lastNodeName != "" {
 				if act.lastNodeName == defaultMasterNodeName {
 					result[i].NodeName = masterName
 				} else {
@@ -2156,7 +2225,9 @@ func (rt *shareUserRuntime) listSessions(userID int64) ([]shareStoredSession, er
 	for i := range result {
 		result[i].ClientRegion = rt.lookupSessionRegion(result[i].ClientIP)
 		if result[i].NodeName == "" {
-			if result[i].egressNodeID > 0 && rt.pm != nil && rt.pm.edges != nil {
+			if streamModes[i] == mainVideoStreamModeDirect {
+				result[i].NodeName = directStreamNodeLabel
+			} else if result[i].egressNodeID > 0 && rt.pm != nil && rt.pm.edges != nil {
 				result[i].NodeName = rt.pm.edges.nodeNameByID(result[i].egressNodeID)
 			} else if result[i].egressNodeID < 0 {
 				result[i].NodeName = masterName
@@ -2188,7 +2259,7 @@ func (rt *shareUserRuntime) analyticsSessionSummary() (onlineCount, masterPlayin
 			if entry, ok := rt.sessions[tokenHash]; ok && entry.userID > 0 {
 				playingByUser[entry.userID]++
 			}
-			if act.lastNodeName == "" || act.lastNodeName == defaultMasterNodeName || act.lastNodeName == masterName {
+			if act.lastNodeName != directStreamNodeLabel && (act.lastNodeName == "" || act.lastNodeName == defaultMasterNodeName || act.lastNodeName == masterName) {
 				masterPlaying++
 			}
 		}
@@ -2204,22 +2275,25 @@ func (rt *shareUserRuntime) listAllLiveSessions() ([]liveShareSessionView, error
 	if rt == nil || rt.db == nil {
 		return []liveShareSessionView{}, nil
 	}
-	rows, err := rt.db.db.Query(`SELECT s.share_user_id, COALESCE(u.username, ''), s.token_hash, s.site_id, COALESCE(t.name, ''), s.device_name, s.client, s.client_ip, s.egress_node_id, COALESCE(s.last_seen_at, '') FROM share_user_sessions s JOIN share_users u ON u.id=s.share_user_id LEFT JOIN sites t ON t.id=s.site_id ORDER BY s.last_seen_at DESC LIMIT 200`)
+	rows, err := rt.db.db.Query(`SELECT s.share_user_id, COALESCE(u.username, ''), s.token_hash, s.site_id, COALESCE(t.name, ''), COALESCE(t.main_video_stream_mode, 'proxy'), s.device_name, s.client, s.client_ip, s.egress_node_id, COALESCE(s.last_seen_at, '') FROM share_user_sessions s JOIN share_users u ON u.id=s.share_user_id LEFT JOIN sites t ON t.id=s.site_id ORDER BY s.last_seen_at DESC LIMIT 200`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := make([]liveShareSessionView, 0)
 	egressNodes := make([]int64, 0)
+	streamModes := make([]string, 0)
 	for rows.Next() {
 		var item liveShareSessionView
 		var egressNodeID int64
-		if err := rows.Scan(&item.ShareUserID, &item.Username, &item.SessionID, &item.SiteID, &item.SiteName, &item.DeviceName, &item.Client, &item.ClientIP, &egressNodeID, &item.LastSeenAt); err != nil {
+		var streamMode string
+		if err := rows.Scan(&item.ShareUserID, &item.Username, &item.SessionID, &item.SiteID, &item.SiteName, &streamMode, &item.DeviceName, &item.Client, &item.ClientIP, &egressNodeID, &item.LastSeenAt); err != nil {
 			return nil, err
 		}
 		item.ClientRegion = rt.lookupSessionRegion(item.ClientIP)
 		result = append(result, item)
 		egressNodes = append(egressNodes, egressNodeID)
+		streamModes = append(streamModes, streamMode)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2245,7 +2319,9 @@ func (rt *shareUserRuntime) listAllLiveSessions() ([]liveShareSessionView, error
 				result[i].NowPlayingDurationSeconds = current.metadata.durationSeconds
 				result[i].NowPlayingPaused = current.paused
 			}
-			if act.lastNodeName != "" {
+			if streamModes[i] == mainVideoStreamModeDirect && result[i].Playing {
+				result[i].NodeName = directStreamNodeLabel
+			} else if act.lastNodeName != "" {
 				if act.lastNodeName == defaultMasterNodeName {
 					result[i].NodeName = masterName
 				} else {
@@ -2260,7 +2336,9 @@ func (rt *shareUserRuntime) listAllLiveSessions() ([]liveShareSessionView, error
 	for i := range result {
 		result[i].ClientRegion = rt.lookupSessionRegion(result[i].ClientIP)
 		if result[i].NodeName == "" {
-			if egressNodes[i] > 0 && rt.pm != nil && rt.pm.edges != nil {
+			if streamModes[i] == mainVideoStreamModeDirect {
+				result[i].NodeName = directStreamNodeLabel
+			} else if egressNodes[i] > 0 && rt.pm != nil && rt.pm.edges != nil {
 				result[i].NodeName = rt.pm.edges.nodeNameByID(egressNodes[i])
 			} else if egressNodes[i] < 0 {
 				result[i].NodeName = masterName

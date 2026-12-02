@@ -5157,7 +5157,7 @@ func TestHandleSitesGETOverlaysLiveTrafficWithoutDBWrite(t *testing.T) {
 		"playback_target_url": true, "playback_mode": true, "main_video_stream_mode": true, "edge_routing_mode": true, "edge_pinned_node_id": true, "failover_targets": true, "failover_lines": true, "stream_hosts": true,
 		"ua_mode": true, "custom_user_agent": true, "custom_client": true,
 		"custom_version": true, "client_ip_mode": true, "upstream_headers": true, "enabled": true, "traffic_quota": true,
-		"traffic_used": true, "speed_limit": true, "created_at": true,
+		"traffic_used": true, "speed_limit": true, "max_concurrent_streams": true, "block_download": true, "direct_redirect_cache_sec": true, "created_at": true,
 		"updated_at": true, "running": true,
 		"dynamic_discovery_enabled": true, "dynamic_profile": true,
 		"dynamic_discovery_sources": true,

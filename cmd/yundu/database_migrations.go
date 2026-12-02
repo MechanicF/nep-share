@@ -122,6 +122,9 @@ func (d *DB) migrateOnce() error {
 		traffic_used_in BIGINT NOT NULL DEFAULT 0,
 		traffic_used_out BIGINT NOT NULL DEFAULT 0,
 		speed_limit INTEGER DEFAULT 0,
+		max_concurrent_streams INTEGER NOT NULL DEFAULT 0,
+		block_download INTEGER NOT NULL DEFAULT 0,
+		direct_redirect_cache_sec INTEGER NOT NULL DEFAULT 0,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
@@ -367,6 +370,9 @@ func (d *DB) migrateOnce() error {
 		{"asset_cache_max_bytes", "ALTER TABLE sites ADD COLUMN asset_cache_max_bytes BIGINT NOT NULL DEFAULT 536870912"},
 		{"asset_cache_rules", "ALTER TABLE sites ADD COLUMN asset_cache_rules TEXT NOT NULL DEFAULT '*/file/*\n*/emby/Items/*/Images/*'"},
 		{"sort_order", "ALTER TABLE sites ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"},
+		{"max_concurrent_streams", "ALTER TABLE sites ADD COLUMN max_concurrent_streams INTEGER NOT NULL DEFAULT 0"},
+		{"block_download", "ALTER TABLE sites ADD COLUMN block_download INTEGER NOT NULL DEFAULT 0"},
+		{"direct_redirect_cache_sec", "ALTER TABLE sites ADD COLUMN direct_redirect_cache_sec INTEGER NOT NULL DEFAULT 0"},
 	} {
 		exists, err := sqliteColumnExists(ctx, conn, migration.column)
 		if err != nil {

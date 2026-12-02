@@ -12,6 +12,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+var errAdminUsernameConflictsShare = errors.New("管理员用户名不能与已有分享/观影账号重名")
+
 func configuredSetupToken(userCount int, value string) (string, error) {
 	if userCount > 0 {
 		return "", nil
@@ -114,6 +116,12 @@ func (d *DB) UpdateAdminAccount(userID int64, currentPassword, username, newPass
 	}
 	if username == currentUsername && newPassword == "" {
 		return AdminAccount{}, errNoAccountChanges
+	}
+	if !strings.EqualFold(username, currentUsername) {
+		var shareConflict int
+		if err := d.db.QueryRow(`SELECT COUNT(*) FROM share_users WHERE username=? COLLATE NOCASE`, username).Scan(&shareConflict); err == nil && shareConflict > 0 {
+			return AdminAccount{}, errAdminUsernameConflictsShare
+		}
 	}
 
 	nextHash := currentHash

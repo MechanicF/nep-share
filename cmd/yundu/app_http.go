@@ -473,6 +473,7 @@ func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.limiter().reset(client)
+	a.autoProvisionAdminShareUser(req.Username)
 	token, err := generateToken(id, req.Username)
 	if err != nil {
 		a.jsonErr(w, 500, err.Error())
@@ -620,7 +621,7 @@ func (a *App) handleAccount(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case errors.Is(err, errInvalidCredentials):
 				a.jsonErr(w, http.StatusForbidden, "current password is incorrect")
-			case errors.Is(err, errInvalidAdminUsername), errors.Is(err, errInvalidAdminPassword), errors.Is(err, errNoAccountChanges):
+			case errors.Is(err, errInvalidAdminUsername), errors.Is(err, errInvalidAdminPassword), errors.Is(err, errNoAccountChanges), errors.Is(err, errAdminUsernameConflictsShare):
 				a.jsonErr(w, http.StatusBadRequest, err.Error())
 			default:
 				a.jsonErr(w, http.StatusInternalServerError, "unable to update account")

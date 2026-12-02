@@ -192,6 +192,7 @@ export interface MyAccountServer {
   name: string
   enabled: boolean
   active: boolean
+  direct_stream?: boolean
   addresses: string[]
 }
 
@@ -306,6 +307,11 @@ export const shareApi = {
   resetDanmakuToken: (userId: number) => api.post<ShareUser>(`/api/share-users/${id(userId)}/reset-danmaku-token`),
   renew: (userId: number, days: number) => api.post<ShareUser>(`/api/share-users/${id(userId)}/renew`, { days }),
   reorder: (userIds: number[]) => api.put<{ user_ids: number[] }>('/api/share-users/reorder', { user_ids: userIds }),
+  adminOwner: () => api.get<{ configured: boolean; user: ShareUser | null }>('/api/share-users/admin-owner'),
+  createAdminOwner: (payload: { username?: string; password?: string; route_prefix?: string } = {}) =>
+    api.post<{ configured: boolean; created: boolean; user: ShareUser }>('/api/share-users/admin-owner', payload),
+  setAdminOwner: (userId: number, payload: { is_admin?: boolean; all_sites?: boolean } = { is_admin: true, all_sites: true }) =>
+    api.post<ShareUser>(`/api/share-users/${id(userId)}/admin-owner`, payload),
 }
 
 export const danmakuApi = {
@@ -325,6 +331,7 @@ export function shareUserToInput(user: ShareUser, patch: Partial<ShareUserInput>
     route_prefix: user.route_prefix || '',
     note: user.note || '',
     enabled: user.enabled,
+    all_sites: !!user.all_sites,
     expires_at: user.expires_at || '',
     traffic_quota: user.traffic_quota || 0,
     max_devices: user.max_devices || 0,

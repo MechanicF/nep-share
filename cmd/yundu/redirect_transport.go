@@ -1060,6 +1060,19 @@ func (t *redirectFollowTransport) RoundTrip(req *http.Request) (*http.Response, 
 				return resolved, nil
 			}
 			resp = resolved
+		} else if isEdgeRedirectStatus(resp.StatusCode) {
+			if rawLoc := strings.TrimSpace(resp.Header.Get("Location")); rawLoc != "" {
+				if parsedLoc, parseErr := url.Parse(rawLoc); parseErr == nil {
+					resolvedLoc := req.URL.ResolveReference(parsedLoc)
+					resolvedLoc.Scheme = strings.ToLower(resolvedLoc.Scheme)
+					if resolvedLoc.User == nil && (resolvedLoc.Scheme == "http" || resolvedLoc.Scheme == "https") && resolvedLoc.Host != "" {
+						if tracker := backendAddressTrackerFromContext(req.Context()); tracker != nil {
+							tracker.SetURL(resolvedLoc)
+						}
+						return replaceResponseWithMainVideoRedirect(resp, resolvedLoc), nil
+					}
+				}
+			}
 		}
 		if tracker := backendAddressTrackerFromContext(req.Context()); tracker != nil {
 			tracker.SetURL(directFallback)
