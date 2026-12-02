@@ -1033,8 +1033,13 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 	isProgress := isSharePlaybackProgressRequest(r)
 	isStopped := isSharePlaybackStoppedRequest(r)
 	isMedia := isShareActiveMediaRequest(r)
-	shouldCheckLimit := checkLimit && userID > 0 && (isMedia || isStart)
-	if !shouldCheckLimit && !isStart && !isProgress && !isStopped && !isMedia {
+	var progressReport playbackTitleReport
+	var hasProgressReport bool
+	if isProgress {
+		progressReport, hasProgressReport = r.Context().Value(playbackTitleReportKey{}).(playbackTitleReport)
+	}
+	isProgressResume := isProgress && (!hasProgressReport || progressReport.paused == nil || !*progressReport.paused)
+	if !isStart && !isProgress && !isStopped && !isMedia {
 		return noop, false, 0, ""
 	}
 	masterName := rt.masterNodeName()
@@ -1042,7 +1047,9 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 		now = time.Now()
 	}
 	rt.mu.Lock()
-	if shouldCheckLimit {
+	existingAct := rt.activity[tokenHash]
+	needsResumeAdmission := isProgressResume && (existingAct == nil || !existingAct.isConsumingConcurrencySlot(now))
+	if checkLimit && userID > 0 && (isMedia || isStart || needsResumeAdmission) {
 		if state := rt.users[userID]; state != nil && state.maxConcurrentStreams > 0 {
 			otherPlaying := rt.activeStreamCountForUserLocked(userID, tokenHash, now)
 			if otherPlaying >= state.maxConcurrentStreams {
@@ -1060,11 +1067,7 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 			}
 		}
 	}
-	if !isStart && !isProgress && !isStopped && !isMedia {
-		rt.mu.Unlock()
-		return noop, false, 0, ""
-	}
-	act := rt.activity[tokenHash]
+	act := existingAct
 	if act == nil {
 		act = &shareSessionActivity{}
 		rt.activity[tokenHash] = act
@@ -1080,15 +1083,13 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 		act.edgeFullStopped = false
 		act.pausedSince = time.Time{}
 	}
-	if isProgress {
-		if report, ok := r.Context().Value(playbackTitleReportKey{}).(playbackTitleReport); ok && report.paused != nil {
-			if *report.paused {
-				if act.pausedSince.IsZero() {
-					act.pausedSince = now
-				}
-			} else {
-				act.pausedSince = time.Time{}
+	if isProgress && hasProgressReport && progressReport.paused != nil {
+		if *progressReport.paused {
+			if act.pausedSince.IsZero() {
+				act.pausedSince = now
 			}
+		} else {
+			act.pausedSince = time.Time{}
 		}
 	}
 	if isMedia {
@@ -1425,6 +1426,7 @@ type shareLoginPending struct {
 	device          string
 	client          string
 	clientIP        string
+	clientHeaders   shareHandoffClientHeaders
 	egressNodeID    int64
 	balanceOrderRevision int64
 	virtualServerID string
@@ -1737,6 +1739,7 @@ func (rt *shareUserRuntime) interceptLogin(w http.ResponseWriter, r *http.Reques
 		device:          truncateShareText(device, 128),
 		client:          truncateShareText(client, 128),
 		clientIP:        clientIP,
+		clientHeaders:   extractShareHandoffClientHeaders(r),
 		virtualServerID: virtualServerID,
 		parsed:          parsed,
 		candidates:      candidates,
@@ -1936,6 +1939,13 @@ func (c *shareLoginCapture) finish(pending *shareLoginPending) {
 		if err := json.Unmarshal(bodyBytes, &payload); err == nil && strings.TrimSpace(payload.AccessToken) != "" {
 			if err := pending.rt.registerSession(pending, payload.AccessToken, strings.TrimSpace(payload.User.ID)); err != nil {
 				log.Printf("share login: record session: %v", err)
+				logoutCtx := withShareLogoutIdentity(context.Background(), pending.client, pending.device, pending.deviceID)
+				if pending.clientHeaders != (shareHandoffClientHeaders{}) {
+					logoutCtx = context.WithValue(logoutCtx, shareHandoffClientHeadersKey{}, pending.clientHeaders)
+				}
+				pending.rt.logoutUpstreamWithContext(logoutCtx, pending.siteID, payload.AccessToken, pending.egressNodeID)
+				writeShareJSONError(c.target, http.StatusServiceUnavailable, "登录状态保存失败，请稍后重试")
+				return
 			}
 		}
 		if pending.virtualServerID != "" {
@@ -2440,7 +2450,8 @@ func (rt *shareUserRuntime) logoutStoredShareSession(ctx context.Context, sessio
 		activeCipher = session.ciphertext
 	}
 	if token, err := decryptSiteAccountSecret(activeCipher); err == nil && token != "" {
-		rt.logoutUpstreamWithContext(ctx, session.SiteID, token, session.egressNodeID)
+		logoutCtx := withShareLogoutIdentity(ctx, session.Client, session.DeviceName, session.DeviceID)
+		rt.logoutUpstreamWithContext(logoutCtx, session.SiteID, token, session.egressNodeID)
 	}
 }
 
@@ -2484,8 +2495,8 @@ func (rt *shareUserRuntime) persistSessionRevocation(tokenHash string) (session 
 	}
 	defer tx.Rollback()
 	var orderAttempt string
-	err = tx.QueryRow(`SELECT token_ciphertext, upstream_token_ciphertext, site_id, egress_node_id, edge_order_attempt FROM share_user_sessions WHERE token_hash=?`, tokenHash).
-		Scan(&session.ciphertext, &session.upstreamCiphertext, &session.SiteID, &session.egressNodeID, &orderAttempt)
+	err = tx.QueryRow(`SELECT token_ciphertext, upstream_token_ciphertext, site_id, egress_node_id, edge_order_attempt, COALESCE(device_id, ''), COALESCE(device_name, ''), COALESCE(client, '') FROM share_user_sessions WHERE token_hash=?`, tokenHash).
+		Scan(&session.ciphertext, &session.upstreamCiphertext, &session.SiteID, &session.egressNodeID, &orderAttempt, &session.DeviceID, &session.DeviceName, &session.Client)
 	if errors.Is(err, sql.ErrNoRows) {
 		return session, false, nil
 	}
@@ -2606,6 +2617,22 @@ func (rt *shareUserRuntime) logoutUpstreamWithContext(ctx context.Context, siteI
 	}()
 }
 
+type shareLogoutIdentityKey struct{}
+
+func withShareLogoutIdentity(ctx context.Context, client, device, deviceID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(client) == "" && strings.TrimSpace(device) == "" && strings.TrimSpace(deviceID) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, shareLogoutIdentityKey{}, edgeOrderLogoutIdentity{
+		client:   strings.TrimSpace(client),
+		device:   strings.TrimSpace(device),
+		deviceID: strings.TrimSpace(deviceID),
+	})
+}
+
 // newShareLogoutFunc builds the upstream /Sessions/Logout call for a site with
 // the same transport, identity policy and configured headers as proxied traffic.
 func newShareLogoutFunc(transport http.RoundTripper, target *url.URL, policy UAHeaderPolicy, headers upstreamHeaderPolicy) func(context.Context, string) error {
@@ -2623,6 +2650,11 @@ func newShareLogoutFunc(transport http.RoundTripper, target *url.URL, policy UAH
 		request.Header.Set("X-Emby-Token", token)
 		authVersion := quoteEmbyAuthValue(clientHdrs.ClientVersion, defaultUpstreamEmbyClientVersion)
 		identity, strict := ctx.Value(edgeOrderStrictLogout{}).(edgeOrderLogoutIdentity)
+		if !strict {
+			if stored, ok := ctx.Value(shareLogoutIdentityKey{}).(edgeOrderLogoutIdentity); ok {
+				identity = stored
+			}
+		}
 		client := quoteEmbyAuthValue(firstNonEmptyString(identity.client, clientHdrs.ClientName), defaultUpstreamEmbyClient)
 		device := quoteEmbyAuthValue(firstNonEmptyString(identity.device, clientHdrs.DeviceName), defaultUpstreamEmbyDevice)
 		rawDeviceID := firstNonEmptyString(identity.deviceID, clientHdrs.DeviceID)
@@ -2633,9 +2665,12 @@ func newShareLogoutFunc(transport http.RoundTripper, target *url.URL, policy UAH
 		request.Header.Set("X-Emby-Authorization", fmt.Sprintf(`MediaBrowser Client="%s", Device="%s", DeviceId="%s", Version="%s", Token="%s"`, client, device, deviceID, authVersion, token))
 		applyUAHeaderPolicy(request.Header, policy)
 		headers.apply(request.Header, &endpoint)
-		clientHTTP := &http.Client{Transport: transport, Timeout: shareLogoutTimeout}
-		if strict {
-			clientHTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		clientHTTP := &http.Client{
+			Transport: transport,
+			Timeout:   shareLogoutTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		}
 		response, err := clientHTTP.Do(request)
 		if err != nil {

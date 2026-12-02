@@ -666,7 +666,7 @@ async function save() {
         <UiField
           label="全站总并发播放上限"
           for="se-max-streams"
-          help="限制该站点所有用户同时播放的总路数（留空或 0 不限）；暂停超过 2.5 分钟自动释放名额，适合保护 115 等单账号服防多路并发风控。"
+          help="限制该站点所有用户同时播放的总路数（留空或 0 不限）；暂停超过 2.5 分钟自动释放名额，恢复播放时重新校验。注：直连模式下已在本地缓冲或直连网盘的既有流无法由云渡强行掐断。"
         >
           <input id="se-max-streams" v-model="cfg.maxConcurrentStreams" class="input num" type="number" min="0" max="500" placeholder="不限" />
         </UiField>

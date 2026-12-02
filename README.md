@@ -180,7 +180,7 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -o yundu ./cmd/yundu
 
 ## 版本与开源致谢
 
-- 最新发布：`v1.8.7` · [完整更新记录](CHANGELOG.md) · [Releases](https://github.com/SonthyR/EMBY/releases/tag/v1.8.7)
+- 最新发布：`v1.9.0` · [完整更新记录](CHANGELOG.md) · [Releases](https://github.com/SonthyR/EMBY/releases/tag/v1.9.0)
 - **开源协议**：[MIT License](LICENSE)
 - **致谢上游**：云渡基于 [snnabb/Meridian](https://github.com/snnabb/Meridian) `v1.14.2`（MIT）二次开发，完整保留原作者版权声明；上游原始说明见 [docs/MERIDIAN-README.md](docs/MERIDIAN-README.md)。
 - **社区交流**：欢迎在 [LINUX DO](https://linux.do) 社区交流使用体验与优化建议。

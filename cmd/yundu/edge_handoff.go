@@ -533,7 +533,7 @@ func (rt *shareUserRuntime) maybeHandoffEdgeFull(
 	// Step 1: Cleanly log out the old upstream token from the old node first so
 	// the upstream Emby server never sees two IPs active simultaneously.
 	if eval.currentRoutable && inst.shareLogout != nil && entry.upstreamToken != "" {
-		logoutCtx, logoutCancel := context.WithTimeout(withShareHandoffClientHeaders(context.Background(), r), shareLogoutTimeout)
+		logoutCtx, logoutCancel := context.WithTimeout(withShareLogoutIdentity(withShareHandoffClientHeaders(context.Background(), r), entry.clientName, entry.deviceName, entry.deviceID), shareLogoutTimeout)
 		if oldNodeID > 0 {
 			if oldDecision, ok := rt.pm.edges.nodeDecisionByID(oldNodeID); ok {
 				logoutCtx = withEdgeEgressTarget(logoutCtx, edgeEgressTarget{
@@ -571,9 +571,10 @@ func (rt *shareUserRuntime) maybeHandoffEdgeFull(
 	}
 
 	// Guard against upstream User.Id mismatch so client cached user paths stay valid.
+	cleanupBaseCtx := withShareLogoutIdentity(withShareHandoffClientHeaders(ctx, r), entry.clientName, entry.deviceName, entry.deviceID)
 	if entry.upstreamUID != "" && newUID != "" && entry.upstreamUID != newUID {
 		log.Printf("[%s] edge_full handoff aborted: upstream User.Id changed (%s -> %s)", site.Name, entry.upstreamUID, newUID)
-		logoutUncommittedHandoffToken(ctx, inst, newToken, eval.targetDecision)
+		logoutUncommittedHandoffToken(cleanupBaseCtx, inst, newToken, eval.targetDecision)
 		rt.dropLocalSession(tokenHash, entry)
 		return http.StatusUnauthorized, "源站账号信息已变更，请重新登录"
 	}
@@ -581,7 +582,7 @@ func (rt *shareUserRuntime) maybeHandoffEdgeFull(
 	upCipher, encErr := encryptSiteAccountSecret(newToken)
 	if encErr != nil {
 		log.Printf("[%s] edge_full handoff encrypt token: %v", site.Name, encErr)
-		logoutUncommittedHandoffToken(ctx, inst, newToken, eval.targetDecision)
+		logoutUncommittedHandoffToken(cleanupBaseCtx, inst, newToken, eval.targetDecision)
 		rt.dropLocalSession(tokenHash, entry)
 		return http.StatusUnauthorized, "线路切换失败，请重新登录"
 	}
@@ -592,9 +593,9 @@ func (rt *shareUserRuntime) maybeHandoffEdgeFull(
 	}
 	status, message := rt.commitEdgeFullHandoff(tokenHash, entry, newToken, newUID, upCipher, clientIP, eval.clientISPGroup, eval.targetLockedID, newNodeName, eval.targetDecision.balanceOrderRevision)
 	if status != 0 {
-		logoutUncommittedHandoffToken(ctx, inst, newToken, eval.targetDecision)
+		logoutUncommittedHandoffToken(cleanupBaseCtx, inst, newToken, eval.targetDecision)
 		return status, message
-		}
+	}
 
 	log.Printf("[%s] edge_full seamless handoff (%s): %s -> %s (client_ip=%s, isp=%s)",
 		site.Name, eval.reason, oldNodeName, newNodeName, clientIP, eval.clientISPGroup)

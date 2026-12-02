@@ -504,7 +504,7 @@ func (rt *shareUserRuntime) handoffPersonalRouteSite(
 	committed := false
 	defer func() {
 		if !committed {
-			logoutUncommittedHandoffToken(ctx, targetInst, newToken, targetEgressDecision)
+			logoutUncommittedHandoffToken(withShareLogoutIdentity(ctx, entry.clientName, entry.deviceName, entry.deviceID), targetInst, newToken, targetEgressDecision)
 		}
 	}()
 

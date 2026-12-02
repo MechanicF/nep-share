@@ -90,21 +90,24 @@ func newDirectRedirectCache(ttlSec int) *directRedirectCache {
 }
 
 func directRedirectCacheKey(siteID int64, sessionHash, clientIP string, r *http.Request) string {
-	if r == nil || r.URL == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+	if siteID <= 0 || r == nil || r.URL == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		return ""
+	}
+	trimmedIP := strings.TrimSpace(clientIP)
+	if trimmedIP == "" {
 		return ""
 	}
 	authScope := strings.TrimSpace(sessionHash)
-	if authScope == "" {
-		rawAuth := strings.Join([]string{
-			r.Header.Get("X-Emby-Token"),
-			r.Header.Get("X-MediaBrowser-Token"),
-			r.Header.Get("X-Emby-Authorization"),
-			r.Header.Get("Authorization"),
-			r.URL.Query().Get("api_key"),
-			r.URL.Query().Get("X-Emby-Token"),
-		}, "\x00")
-		sum := sha256.Sum256([]byte(rawAuth))
-		authScope = "raw:" + hex.EncodeToString(sum[:16])
+	if authScope != "" {
+		authScope = "share:" + authScope
+	} else {
+		tokens := embyRequestTokens(r)
+		if len(tokens) == 0 {
+			return ""
+		}
+		sort.Strings(tokens)
+		sum := sha256.Sum256([]byte(strings.Join(tokens, "\x00")))
+		authScope = "tok:" + hex.EncodeToString(sum[:16])
 	}
 	normPath := normalizeEmbyRelativePath(r.URL.Path)
 	q := r.URL.Query()
@@ -141,7 +144,7 @@ func directRedirectCacheKey(siteID int64, sessionHash, clientIP string, r *http.
 	_, _ = fmt.Fprintf(h, "%d\x00%s\x00%s\x00%s\x00%s\x00%s",
 		siteID,
 		authScope,
-		strings.TrimSpace(clientIP),
+		trimmedIP,
 		strings.TrimSpace(r.UserAgent()),
 		normPath,
 		strings.Join(queryParts, "&"),

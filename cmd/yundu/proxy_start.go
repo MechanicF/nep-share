@@ -259,7 +259,7 @@ func (pm *ProxyManager) StartSite(site Site) error {
 			// the shared path prefix here would send the client back to itself.
 			if site.MainVideoStreamMode == mainVideoStreamModeDirect && resp.Request != nil && mainVideoDirectFallbackTarget(resp.Request.Context()) != nil {
 				stripPanelSessionSetCookies(resp.Header)
-				if inst.directRedirectCache != nil && isEdgeRedirectStatus(resp.StatusCode) {
+				if inst.directRedirectCache != nil && isEdgeRedirectStatus(resp.StatusCode) && mainVideoDirectResponseResolved(resp) {
 					if key, _ := resp.Request.Context().Value(directRedirectCacheKeyContextKey{}).(string); key != "" {
 						inst.directRedirectCache.put(key, resp.StatusCode, resp.Header.Get("Location"), time.Now())
 						resp.Header.Set("X-Yundu-Direct-Cache", "MISS")

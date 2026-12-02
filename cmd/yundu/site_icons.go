@@ -640,10 +640,13 @@ func (rt *shareUserRuntime) fetchSiteIconWithOutcome(
 		token, uid, status, loginErr := inst.shareLogin(reqCtx, cand.username, cand.password, probeDeviceID, defaultUpstreamEmbyDevice, defaultUpstreamEmbyClient)
 		loginStatus = status
 		if token != "" && inst.shareLogout != nil {
+			logoutToken := token
+			logoutDeviceID := probeDeviceID
 			defer func() {
 				logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), shareLogoutTimeout)
 				defer cancel()
-				_ = inst.shareLogout(logoutCtx, token)
+				logoutCtx = withShareLogoutIdentity(logoutCtx, defaultUpstreamEmbyClient, defaultUpstreamEmbyDevice, logoutDeviceID)
+				_ = inst.shareLogout(logoutCtx, logoutToken)
 			}()
 		}
 		if loginErr == nil && status == http.StatusOK && token != "" && uid != "" {

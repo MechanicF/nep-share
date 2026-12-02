@@ -257,6 +257,7 @@ func TestDirect302CacheBlockDownloadAndNoBufferingE2E(t *testing.T) {
 	r1 := httptest.NewRequest(http.MethodGet, "/emby/Videos/999/original.mp4?MediaSourceId=ms1&Static=true", nil)
 	r1.RemoteAddr = "111.16.138.1:50000"
 	r1.Header.Set("User-Agent", "SenPlayer/1.0.0")
+	r1.Header.Set("X-Emby-Token", "tok-direct-1")
 	rec1 := httptest.NewRecorder()
 	inst.handler.ServeHTTP(rec1, r1)
 	if rec1.Code != http.StatusTemporaryRedirect || rec1.Header().Get("Location") != "https://cdnfhnfile.115.com/file/999?sig=abc" {
@@ -269,6 +270,7 @@ func TestDirect302CacheBlockDownloadAndNoBufferingE2E(t *testing.T) {
 	r2 := httptest.NewRequest(http.MethodGet, "/emby/Videos/999/original.mp4?MediaSourceId=ms1&Static=true", nil)
 	r2.RemoteAddr = "111.16.138.1:50001"
 	r2.Header.Set("User-Agent", "SenPlayer/1.0.0")
+	r2.Header.Set("X-Emby-Token", "tok-direct-1")
 	rec2 := httptest.NewRecorder()
 	inst.handler.ServeHTTP(rec2, r2)
 	if rec2.Code != http.StatusTemporaryRedirect || rec2.Header().Get("Location") != "https://cdnfhnfile.115.com/file/999?sig=abc" || rec2.Header().Get("X-Yundu-Direct-Cache") != "HIT" {
