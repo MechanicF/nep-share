@@ -466,7 +466,9 @@ make_release_tmp_dir() {
         [ "$dup" = "0" ] || continue
         seen+=("$norm")
 
-        [ -d "$norm" ] && [ -w "$norm" ] || continue
+        if [ ! -d "$norm" ] || [ ! -w "$norm" ]; then
+            continue
+        fi
 
         if avail_kb=$(available_space_kb "$norm"); then
             probed_any=1

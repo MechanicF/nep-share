@@ -1843,6 +1843,8 @@ COSIGN
 
 # get_latest_version falls back to releases/latest redirect when GitHub API returns 403/empty.
 (
+    # shellcheck disable=SC1091
+    source "${REPO_ROOT}/install.sh"
     curl() {
         case "$*" in
             *api.github.com*)
