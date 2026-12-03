@@ -644,5 +644,23 @@ func TestV192ShareLoginOversizedAbortsUpstreamImmediatelyAndTimeoutReturns504(t 
 	if elapsed > 1500*time.Millisecond {
 		t.Fatalf("slow login body took too long to time out: %v", elapsed)
 	}
-	_ = loggedOutTok
+	deadline := time.Now().Add(2 * time.Second)
+	foundAbortLogout := false
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		for _, tok := range loggedOutTok {
+			if tok == "tok-abort-stream-1" {
+				foundAbortLogout = true
+				break
+			}
+		}
+		mu.Unlock()
+		if foundAbortLogout {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !foundAbortLogout {
+		t.Fatalf("expected oversized aborted login token tok-abort-stream-1 to be cleaned up")
+	}
 }
