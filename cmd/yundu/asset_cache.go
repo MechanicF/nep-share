@@ -69,12 +69,13 @@ type assetCache struct {
 type assetCacheContextKey struct{}
 
 type assetCacheRequest struct {
-	key      string
-	metaName string
-	bodyName string
-	metaPath string
-	bodyPath string
-	method   string
+	key         string
+	metaName    string
+	bodyName    string
+	metaPath    string
+	bodyPath    string
+	method      string
+	sharedImage bool
 }
 
 func newAssetCache(dir string) *assetCache {
@@ -143,16 +144,68 @@ func assetCacheIdentity(r *http.Request) string {
 	return fmt.Sprintf("%x", digest[:])
 }
 
+var (
+	sharedTaggedEmbyItemImagePathRE = regexp.MustCompile(`(?i)(?:^|/)items/[^/]+/images/[^/]+`)
+	embyUserImagePathRE             = regexp.MustCompile(`(?i)(?:^|/)users/`)
+)
+
+func isSharedTaggedEmbyItemImage(target *url.URL) bool {
+	if target == nil || target.RawQuery == "" {
+		return false
+	}
+	if embyUserImagePathRE.MatchString(target.Path) || !sharedTaggedEmbyItemImagePathRE.MatchString(target.Path) {
+		return false
+	}
+	for k, vals := range target.Query() {
+		if strings.EqualFold(strings.TrimSpace(k), "tag") {
+			for _, v := range vals {
+				if strings.TrimSpace(v) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func canonicalSharedEmbyImageURL(target *url.URL) string {
+	cloned := *target
+	q := cloned.Query()
+	for k := range q {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "api_key", "apikey", "authorization",
+			"x-emby-token", "x-mediabrowser-token", "x-emby-authorization",
+			"x-emby-client", "x-emby-client-version", "x-emby-device-id",
+			"x-emby-device-name", "x-emby-language":
+			q.Del(k)
+		}
+	}
+	cloned.RawQuery = q.Encode()
+	cloned.Fragment = ""
+	cloned.RawFragment = ""
+	return cloned.String()
+}
+
 func (c *assetCache) request(site Site, r *http.Request, target *url.URL) *assetCacheRequest {
 	if c == nil || !assetCacheRequestEligible(site, r, target) {
 		return nil
 	}
+	sharedImage := isSharedTaggedEmbyItemImage(target)
+	targetKey := target.String()
+	identity := assetCacheIdentity(r)
+	if sharedImage {
+		// Content-addressed Emby item posters/backdrops carrying a tag parameter
+		// are shared across users and devices within the same site, avoiding
+		// redundant upstream fetches and duplicate disk entries.
+		targetKey = canonicalSharedEmbyImageURL(target)
+		identity = "shared-emby-item-image"
+	}
 	raw := strings.Join([]string{
 		strconv.FormatInt(site.ID, 10),
-		target.String(),
+		targetKey,
 		r.Header.Get("Accept"),
 		r.Header.Get("Accept-Encoding"),
-		assetCacheIdentity(r),
+		identity,
 	}, "\n")
 	digest := sha256.Sum256([]byte(raw))
 	key := fmt.Sprintf("%x", digest[:])
@@ -160,12 +213,13 @@ func (c *assetCache) request(site Site, r *http.Request, target *url.URL) *asset
 	metaName := filepath.Join(relDir, key+".json")
 	bodyName := filepath.Join(relDir, key+".body")
 	return &assetCacheRequest{
-		key:      key,
-		method:   r.Method,
-		metaName: metaName,
-		bodyName: bodyName,
-		metaPath: filepath.Join(c.dir, metaName),
-		bodyPath: filepath.Join(c.dir, bodyName),
+		key:         key,
+		method:      r.Method,
+		metaName:    metaName,
+		bodyName:    bodyName,
+		metaPath:    filepath.Join(c.dir, metaName),
+		bodyPath:    filepath.Join(c.dir, bodyName),
+		sharedImage: sharedImage,
 	}
 }
 
@@ -377,6 +431,12 @@ func cacheableResponseHeaders(header http.Header) map[string][]string {
 func (c *assetCache) write(site Site, req *assetCacheRequest, resp *http.Response, body []byte, now time.Time) error {
 	if c == nil || req == nil || !assetCacheResponseEligible(resp, body) {
 		return nil
+	}
+	if req.sharedImage {
+		mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if !strings.HasPrefix(strings.ToLower(mediaType), "image/") {
+			return nil
+		}
 	}
 	meta := assetCacheMeta{
 		Status:       resp.StatusCode,

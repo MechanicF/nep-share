@@ -28,9 +28,10 @@ type edgeOrderAttempt struct {
 }
 
 type edgeOrderLoginFailure struct {
-	err           error
-	uncertain     bool
-	cleanupCipher string
+	err              error
+	uncertain        bool
+	cleanupCipher    string
+	identityMismatch bool
 }
 
 type edgeFullSocket struct {
@@ -312,22 +313,40 @@ func (rt *shareUserRuntime) handoffEdgeBalanceOrder(ctx context.Context, inst *P
 			}
 		}
 		if entry.edgeOrderAttempt.NodeID != 0 {
-			if ok, _ := rt.tryEdgeOrderLogin(ctx, inst, r, hash, &entry, cred, decision, attempt.NodeID, clientIP, eval.clientISPGroup, attempt.Revision); ok {
+			ok, _, identityMismatch := rt.tryEdgeOrderLogin(ctx, inst, r, hash, &entry, cred, decision, attempt.NodeID, clientIP, eval.clientISPGroup, attempt.Revision)
+			if ok {
 				if attempt.NodeID == entry.egressNodeID {
 					rt.deferEdgeOrderRetry(hash)
 				}
 				return 0, ""
+			}
+			if identityMismatch {
+				rt.dropLocalSession(hash, entry)
+				return http.StatusUnauthorized, "源站账号信息已变更，请重新登录"
 			}
 			rt.deferEdgeOrderRetry(hash)
 			return http.StatusServiceUnavailable, edgeOrderUnavailable
 		}
 	}
 	if entry.edgeOrderRecovery == edgeOrderOldLoggedOut && eval.shouldHandoff {
-		ok, safeToRestore := rt.tryEdgeOrderLogin(ctx, inst, r, hash, &entry, cred, eval.targetDecision, eval.targetLockedID,
+		targetDecision := eval.targetDecision
+		if eval.targetLockedID > 0 {
+			resolvedTarget, _, targetErr := resolveEdgeFullDecision(rt.pm, inst.Site, clientIP, eval.targetLockedID, false)
+			if targetErr != nil {
+				rt.deferEdgeOrderRetry(hash)
+				return http.StatusServiceUnavailable, edgeOrderUnavailable
+			}
+			targetDecision = resolvedTarget
+		}
+		ok, safeToRestore, identityMismatch := rt.tryEdgeOrderLogin(ctx, inst, r, hash, &entry, cred, targetDecision, eval.targetLockedID,
 			clientIP, eval.clientISPGroup, eval.targetDecision.balanceOrderRevision)
 		if ok {
-			log.Printf("[%s] edge_full route order switched to %s", inst.Site.Name, eval.targetDecision.NodeName)
+			log.Printf("[%s] edge_full route order switched to %s", inst.Site.Name, targetDecision.NodeName)
 			return 0, ""
+		}
+		if identityMismatch {
+			rt.dropLocalSession(hash, entry)
+			return http.StatusUnauthorized, "源站账号信息已变更，请重新登录"
 		}
 		if !safeToRestore {
 			rt.deferEdgeOrderRetry(hash)
@@ -340,8 +359,12 @@ func (rt *shareUserRuntime) handoffEdgeBalanceOrder(ctx context.Context, inst *P
 		rt.deferEdgeOrderRetry(hash)
 		return http.StatusServiceUnavailable, edgeOrderUnavailable
 	}
-	ok, _ := rt.tryEdgeOrderLogin(ctx, inst, r, hash, &entry, cred, oldDecision, entry.egressNodeID,
+	ok, _, identityMismatch := rt.tryEdgeOrderLogin(ctx, inst, r, hash, &entry, cred, oldDecision, entry.egressNodeID,
 		"", entry.ispGroup, entry.balanceOrderRevision)
+	if identityMismatch {
+		rt.dropLocalSession(hash, entry)
+		return http.StatusUnauthorized, "源站账号信息已变更，请重新登录"
+	}
 	rt.deferEdgeOrderRetry(hash)
 	if !ok {
 		return http.StatusServiceUnavailable, edgeOrderUnavailable
@@ -387,30 +410,30 @@ func (rt *shareUserRuntime) logoutStoredOrderAttempt(ctx context.Context, siteID
 // attempt with an ambiguous result pins retries to that egress until a token
 // is committed or the known uncommitted token is confirmed logged out.
 func (rt *shareUserRuntime) tryEdgeOrderLogin(ctx context.Context, inst *ProxyInstance, r *http.Request, hash string, entry *shareSessionEntry, cred shareUpstreamCandidate,
-	decision edgeRouteDecision, nodeID int64, clientIP, group string, revision int64) (ok, safeToRestore bool) {
+	decision edgeRouteDecision, nodeID int64, clientIP, group string, revision int64) (ok, safeToRestore, identityMismatch bool) {
 	retrying := entry.edgeOrderAttempt.NodeID != 0
 	if !retrying {
 		entry.edgeOrderAttempt = edgeOrderAttempt{NodeID: nodeID, Revision: revision}
 		if status, _ := rt.recordEdgeOrderState(hash, *entry); status != 0 {
-			return false, false
+			return false, false, false
 		}
 	} else if entry.edgeOrderAttempt.CleanupCipher == "" && !entry.edgeOrderAttempt.Unconfirmed {
 		// A restart may have occurred after Emby accepted the previously
 		// journaled login but before the response or token was recorded.
 		entry.edgeOrderAttempt.Unconfirmed = true
 		if status, _ := rt.recordEdgeOrderState(hash, *entry); status != 0 {
-			return false, false
+			return false, false, false
 		}
 	}
 	failure := rt.edgeOrderLogin(ctx, inst, r, hash, *entry, cred, decision, nodeID, clientIP, group, revision)
 	if failure == nil {
-		return true, false
+		return true, false, false
 	}
 	log.Printf("[%s] edge_full route order authentication on %s: %v", inst.Site.Name, decision.NodeName, failure.err)
 	if !retrying && !failure.uncertain {
 		entry.edgeOrderAttempt = edgeOrderAttempt{}
 		status, _ := rt.recordEdgeOrderState(hash, *entry)
-		return false, status == 0
+		return false, status == 0, failure.identityMismatch
 	}
 	if failure.cleanupCipher != "" {
 		entry.edgeOrderAttempt.CleanupCipher = failure.cleanupCipher
@@ -419,7 +442,7 @@ func (rt *shareUserRuntime) tryEdgeOrderLogin(ctx context.Context, inst *ProxyIn
 		entry.edgeOrderAttempt.Unconfirmed = true
 	}
 	_, _ = rt.recordEdgeOrderState(hash, *entry)
-	return false, false
+	return false, false, false
 }
 
 func edgeOrderEgressContext(ctx context.Context, r *http.Request, decision edgeRouteDecision) context.Context {
@@ -456,8 +479,10 @@ func (rt *shareUserRuntime) edgeOrderLogin(ctx context.Context, inst *ProxyInsta
 		}
 	}
 	var commitErr error
+	identityMismatch := false
 	if entry.upstreamUID != "" && uid != "" && uid != entry.upstreamUID {
 		commitErr = fmt.Errorf("source user identity changed")
+		identityMismatch = true
 	} else if encrypted, err := encryptSiteAccountSecret(token); err != nil {
 		commitErr = err
 	} else if status, _ := rt.commitEdgeFullHandoff(hash, entry, token, uid, encrypted, clientIP, group, nodeID, decision.NodeName, revision); status != 0 {
@@ -467,9 +492,9 @@ func (rt *shareUserRuntime) edgeOrderLogin(ctx context.Context, inst *ProxyInsta
 		if err := edgeOrderLogout(ctx, inst, r, decision, entry, token); err != nil {
 			log.Printf("[%s] edge_full route order uncommitted token logout failed: %v", inst.Site.Name, err)
 			cipher, _ := encryptSiteAccountSecret(token)
-			return &edgeOrderLoginFailure{err: commitErr, uncertain: true, cleanupCipher: cipher}
+			return &edgeOrderLoginFailure{err: commitErr, uncertain: true, cleanupCipher: cipher, identityMismatch: identityMismatch}
 		}
-		return &edgeOrderLoginFailure{err: commitErr}
+		return &edgeOrderLoginFailure{err: commitErr, identityMismatch: identityMismatch}
 	}
 	return nil
 }

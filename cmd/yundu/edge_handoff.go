@@ -513,6 +513,9 @@ func (rt *shareUserRuntime) maybeHandoffEdgeFull(
 	if eval.currentRoutable && !entry.lastHandoffAt.IsZero() && time.Since(entry.lastHandoffAt) < shareHandoffCooldown {
 		return 0, ""
 	}
+	if eval.currentRoutable && time.Now().Before(entry.edgeOrderRetryAt) {
+		return 0, ""
+	}
 
 	cred, hasCred := rt.handoffCredentials(site.ID, entry.siteAccountID)
 	if !hasCred {
@@ -530,76 +533,91 @@ func (rt *shareUserRuntime) maybeHandoffEdgeFull(
 		}
 	}
 
-	// Step 1: Cleanly log out the old upstream token from the old node first so
-	// the upstream Emby server never sees two IPs active simultaneously.
+	// Re-resolve the bound old egress atomically right before logout so an edge
+	// that went offline after evaluation can never fall back to the master IP.
+	oldDecision, _, oldErr := resolveEdgeFullDecision(rt.pm, inst.Site, clientIP, oldNodeID, false)
+	if eval.currentRoutable && oldNodeID > 0 && oldErr != nil {
+		log.Printf("[%s] edge_full handoff deferred: bound edge %s became unavailable before logout", site.Name, oldNodeName)
+		return http.StatusServiceUnavailable, edgeOrderUnavailable
+	}
+
+	// Step 1: Cleanly log out the old upstream token from its exact bound egress
+	// first so the upstream Emby server never sees two IPs active simultaneously.
 	if eval.currentRoutable && inst.shareLogout != nil && entry.upstreamToken != "" {
-		logoutCtx, logoutCancel := context.WithTimeout(withShareLogoutIdentity(withShareHandoffClientHeaders(context.Background(), r), entry.clientName, entry.deviceName, entry.deviceID), shareLogoutTimeout)
-		if oldNodeID > 0 {
-			if oldDecision, ok := rt.pm.edges.nodeDecisionByID(oldNodeID); ok {
-				logoutCtx = withEdgeEgressTarget(logoutCtx, edgeEgressTarget{
-					NodeID:    oldDecision.NodeID,
-					NodeName:  oldDecision.NodeName,
-					PublicURL: oldDecision.PublicURL,
-					Token:     oldDecision.Token,
-				})
-			}
+		if !rt.closeEdgeFullSockets(ctx, tokenHash) {
+			return http.StatusServiceUnavailable, edgeOrderUnavailable
 		}
-		if err := inst.shareLogout(logoutCtx, entry.upstreamToken); err != nil {
+		entry.edgeOrderRecovery = edgeOrderLogoutPending
+		if status, message := rt.recordEdgeOrderState(tokenHash, entry); status != 0 {
+			return status, message
+		}
+		if err := edgeOrderLogout(context.WithoutCancel(ctx), inst, r, oldDecision, entry, entry.upstreamToken); err != nil {
 			log.Printf("[%s] edge_full handoff old-node logout (%s): %v", site.Name, oldNodeName, err)
+			rt.deferEdgeOrderRetry(tokenHash)
+			return http.StatusServiceUnavailable, edgeOrderUnavailable
 		}
-		logoutCancel()
+		entry.edgeOrderRecovery = edgeOrderOldLoggedOut
+		if status, _ := rt.recordEdgeOrderState(tokenHash, entry); status != 0 {
+			entry.edgeOrderRecovery = edgeOrderLogoutPending
+			rt.deferEdgeOrderRetry(tokenHash)
+			return http.StatusServiceUnavailable, edgeOrderUnavailable
+		}
+	} else {
+		entry.edgeOrderRecovery = edgeOrderOldLoggedOut
+		if status, message := rt.recordEdgeOrderState(tokenHash, entry); status != 0 {
+			return status, message
+		}
 	}
 
-	// Step 2: Re-authenticate with the exact same upstream account via the new node.
-	loginCtx, loginCancel := context.WithTimeout(withShareHandoffClientHeaders(ctx, r), shareHandoffLoginTimeout)
+	// Step 2: Re-authenticate with the exact same upstream account via the new
+	// node using the persisted recovery flow so transient failures return 503
+	// without dropping the client's local Yundu session.
+	targetDecision := eval.targetDecision
 	if eval.targetLockedID > 0 {
-		loginCtx = withEdgeEgressTarget(loginCtx, edgeEgressTarget{
-			NodeID:    eval.targetDecision.NodeID,
-			NodeName:  eval.targetDecision.NodeName,
-			PublicURL: eval.targetDecision.PublicURL,
-			Token:     eval.targetDecision.Token,
-		})
+		resolvedTarget, _, targetErr := resolveEdgeFullDecision(rt.pm, inst.Site, clientIP, eval.targetLockedID, false)
+		if targetErr != nil {
+			log.Printf("[%s] edge_full handoff target edge #%d unavailable before login", site.Name, eval.targetLockedID)
+			rt.deferEdgeOrderRetry(tokenHash)
+			return http.StatusServiceUnavailable, edgeOrderUnavailable
+		}
+		targetDecision = resolvedTarget
 	}
-	newToken, newUID, statusCode, loginErr := inst.shareLogin(
-		loginCtx, cred.username, cred.password, entry.deviceID, entry.deviceName, entry.clientName,
+	handoffCtx := context.WithoutCancel(ctx)
+	ok, safeToRestore, identityMismatch := rt.tryEdgeOrderLogin(
+		handoffCtx, inst, r, tokenHash, &entry, cred, targetDecision, eval.targetLockedID,
+		clientIP, eval.clientISPGroup, eval.targetDecision.balanceOrderRevision,
 	)
-	loginCancel()
-	if loginErr != nil || statusCode != http.StatusOK || newToken == "" {
-		log.Printf("[%s] edge_full handoff login via %s failed (status=%d): %v", site.Name, eval.targetDecision.NodeName, statusCode, loginErr)
-		rt.dropLocalSession(tokenHash, entry)
-		return http.StatusUnauthorized, "线路切换后重新登录失败，请重新登录"
+	if ok {
+		newNodeName := targetDecision.NodeName
+		if newNodeName == "" {
+			newNodeName = rt.pm.edges.masterDisplayName()
+		}
+		log.Printf("[%s] edge_full seamless handoff (%s): %s -> %s (client_ip=%s, isp=%s)",
+			site.Name, eval.reason, oldNodeName, newNodeName, clientIP, eval.clientISPGroup)
+		return 0, ""
 	}
-
-	// Guard against upstream User.Id mismatch so client cached user paths stay valid.
-	cleanupBaseCtx := withShareLogoutIdentity(withShareHandoffClientHeaders(ctx, r), entry.clientName, entry.deviceName, entry.deviceID)
-	if entry.upstreamUID != "" && newUID != "" && entry.upstreamUID != newUID {
-		log.Printf("[%s] edge_full handoff aborted: upstream User.Id changed (%s -> %s)", site.Name, entry.upstreamUID, newUID)
-		logoutUncommittedHandoffToken(cleanupBaseCtx, inst, newToken, eval.targetDecision)
+	if identityMismatch {
+		log.Printf("[%s] edge_full handoff aborted: upstream User.Id changed", site.Name)
 		rt.dropLocalSession(tokenHash, entry)
 		return http.StatusUnauthorized, "源站账号信息已变更，请重新登录"
 	}
-
-	upCipher, encErr := encryptSiteAccountSecret(newToken)
-	if encErr != nil {
-		log.Printf("[%s] edge_full handoff encrypt token: %v", site.Name, encErr)
-		logoutUncommittedHandoffToken(cleanupBaseCtx, inst, newToken, eval.targetDecision)
-		rt.dropLocalSession(tokenHash, entry)
-		return http.StatusUnauthorized, "线路切换失败，请重新登录"
+	if safeToRestore && oldErr == nil {
+		restored, _, restoreMismatch := rt.tryEdgeOrderLogin(
+			handoffCtx, inst, r, tokenHash, &entry, cred, oldDecision, oldNodeID,
+			"", entry.ispGroup, entry.balanceOrderRevision,
+		)
+		if restoreMismatch {
+			rt.dropLocalSession(tokenHash, entry)
+			return http.StatusUnauthorized, "源站账号信息已变更，请重新登录"
+		}
+		rt.deferEdgeOrderRetry(tokenHash)
+		if restored {
+			return 0, ""
+		}
+		return http.StatusServiceUnavailable, edgeOrderUnavailable
 	}
-
-	newNodeName := eval.targetDecision.NodeName
-	if newNodeName == "" {
-		newNodeName = rt.pm.edges.masterDisplayName()
-	}
-	status, message := rt.commitEdgeFullHandoff(tokenHash, entry, newToken, newUID, upCipher, clientIP, eval.clientISPGroup, eval.targetLockedID, newNodeName, eval.targetDecision.balanceOrderRevision)
-	if status != 0 {
-		logoutUncommittedHandoffToken(cleanupBaseCtx, inst, newToken, eval.targetDecision)
-		return status, message
-	}
-
-	log.Printf("[%s] edge_full seamless handoff (%s): %s -> %s (client_ip=%s, isp=%s)",
-		site.Name, eval.reason, oldNodeName, newNodeName, clientIP, eval.clientISPGroup)
-	return 0, ""
+	rt.deferEdgeOrderRetry(tokenHash)
+	return http.StatusServiceUnavailable, edgeOrderUnavailable
 }
 
 func (rt *shareUserRuntime) commitEdgeFullHandoff(tokenHash string, prior shareSessionEntry, token, uid, cipher, clientIP, ispGroup string, nodeID int64, nodeName string, orderRevision int64) (int, string) {

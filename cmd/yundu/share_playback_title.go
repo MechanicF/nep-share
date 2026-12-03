@@ -230,6 +230,10 @@ func (rt *shareUserRuntime) trackPlaybackTitle(ctx context.Context, inst *ProxyI
 	if paused == nil && current != nil && current.identity.matches(report.identity) {
 		paused = current.paused
 	}
+	if paused == nil && !report.start && !report.stop && !act.pausedSince.IsZero() {
+		inherited := true
+		paused = &inherited
+	}
 	if !report.stop && (paused == nil || !*paused) {
 		act.pausedSince = time.Time{}
 		if user := rt.users[entry.userID]; user != nil {

@@ -102,11 +102,12 @@ func directRedirectCacheKey(siteID int64, sessionHash, clientIP string, r *http.
 		authScope = "share:" + authScope
 	} else {
 		tokens := embyRequestTokens(r)
-		if len(tokens) == 0 {
+		// Only cache direct Emby requests when there is a single unambiguous token;
+		// multiple conflicting token candidates must bypass cache and go to origin.
+		if len(tokens) != 1 {
 			return ""
 		}
-		sort.Strings(tokens)
-		sum := sha256.Sum256([]byte(strings.Join(tokens, "\x00")))
+		sum := sha256.Sum256([]byte(tokens[0]))
 		authScope = "tok:" + hex.EncodeToString(sum[:16])
 	}
 	normPath := normalizeEmbyRelativePath(r.URL.Path)

@@ -12,6 +12,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,6 +26,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -1038,7 +1040,6 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 	if isProgress {
 		progressReport, hasProgressReport = r.Context().Value(playbackTitleReportKey{}).(playbackTitleReport)
 	}
-	isProgressResume := isProgress && (!hasProgressReport || progressReport.paused == nil || !*progressReport.paused)
 	if !isStart && !isProgress && !isStopped && !isMedia {
 		return noop, false, 0, ""
 	}
@@ -1048,6 +1049,18 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 	}
 	rt.mu.Lock()
 	existingAct := rt.activity[tokenHash]
+	hasExplicitPaused := isProgress && hasProgressReport && progressReport.paused != nil
+	// A progress heartbeat without an explicit pause/resume field inherits the
+	// session's known paused state instead of passing resume admission while
+	// leaving pausedSince set.
+	isProgressResume := false
+	if isProgress {
+		if hasExplicitPaused {
+			isProgressResume = !*progressReport.paused
+		} else if existingAct == nil || existingAct.pausedSince.IsZero() {
+			isProgressResume = true
+		}
+	}
 	needsResumeAdmission := isProgressResume && (existingAct == nil || !existingAct.isConsumingConcurrencySlot(now))
 	if checkLimit && userID > 0 && (isMedia || isStart || needsResumeAdmission) {
 		if state := rt.users[userID]; state != nil && state.maxConcurrentStreams > 0 {
@@ -1083,7 +1096,7 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 		act.edgeFullStopped = false
 		act.pausedSince = time.Time{}
 	}
-	if isProgress && hasProgressReport && progressReport.paused != nil {
+	if hasExplicitPaused {
 		if *progressReport.paused {
 			if act.pausedSince.IsZero() {
 				act.pausedSince = now
@@ -1861,7 +1874,18 @@ type shareLoginCapture struct {
 	status      int
 	buffer      bytes.Buffer
 	passthrough bool
+	overflowed  bool
 	wroteHeader bool
+}
+
+var shareLoginBestEffortTokenRE = regexp.MustCompile(`"(?i:AccessToken)"\s*:\s*"([^"\\\r\n]{8,512})"`)
+
+func extractBestEffortShareLoginToken(body []byte) string {
+	match := shareLoginBestEffortTokenRE.FindSubmatch(body)
+	if len(match) != 2 {
+		return ""
+	}
+	return strings.TrimSpace(string(match[1]))
 }
 
 func newShareLoginCapture(target http.ResponseWriter) *shareLoginCapture {
@@ -1883,7 +1907,7 @@ func (c *shareLoginCapture) copyHeadersToTarget() {
 }
 
 func (c *shareLoginCapture) shouldFailover() bool {
-	if c.passthrough {
+	if c.passthrough || c.overflowed {
 		return false
 	}
 	return c.status == http.StatusUnauthorized || c.status == http.StatusForbidden || c.status == http.StatusTooManyRequests
@@ -1904,11 +1928,24 @@ func (c *shareLoginCapture) Write(b []byte) (int, error) {
 	if c.passthrough {
 		return c.target.Write(b)
 	}
+	if c.overflowed {
+		return len(b), nil
+	}
 	if c.buffer.Len()+len(b) > shareLoginResponseLimit {
+		if c.status == http.StatusOK {
+			// Never pass through an oversized 200 OK share-login response; keep up to
+			// the limit for best-effort token cleanup and fail closed in finish.
+			remaining := shareLoginResponseLimit - c.buffer.Len()
+			if remaining > 0 {
+				_, _ = c.buffer.Write(b[:remaining])
+			}
+			c.overflowed = true
+			return len(b), nil
+		}
 		c.passthrough = true
 		c.copyHeadersToTarget()
 		c.target.WriteHeader(c.status)
-		if _, err := c.target.Write(c.buffer.Bytes()); err != nil { // #nosec G705 -- relays the upstream Emby login response unchanged, with its own headers and content type.
+		if _, err := c.target.Write(c.buffer.Bytes()); err != nil { // #nosec G705 -- relays the upstream non-200 error response unchanged.
 			return 0, err
 		}
 		c.buffer.Reset()
@@ -1920,6 +1957,69 @@ func (c *shareLoginCapture) Write(b []byte) (int, error) {
 // Flush is a no-op while buffering; the whole response is written in finish.
 func (c *shareLoginCapture) Flush() {}
 
+func (rt *shareUserRuntime) shouldCleanupFailedLoginToken(siteID int64, token string, egressNodeID int64) bool {
+	token = strings.TrimSpace(token)
+	if rt == nil || siteID <= 0 || token == "" {
+		return false
+	}
+	hash := shareTokenHash(token)
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	if existing, ok := rt.sessions[hash]; ok && existing.siteID == siteID {
+		return false
+	}
+	for _, existing := range rt.sessions {
+		if existing.siteID != siteID {
+			continue
+		}
+		if existing.upstreamToken == token || existing.clientToken == token {
+			return false
+		}
+	}
+	_ = egressNodeID
+	return true
+}
+
+func (rt *shareUserRuntime) cleanupFailedShareLoginToken(pending *shareLoginPending, token string) {
+	token = strings.TrimSpace(token)
+	if rt == nil || pending == nil || token == "" {
+		return
+	}
+	if !rt.shouldCleanupFailedLoginToken(pending.siteID, token, pending.egressNodeID) {
+		log.Printf("share login: skip rollback logout for reused active token on site #%d", pending.siteID)
+		return
+	}
+	logoutCtx := withShareLogoutIdentity(context.Background(), pending.client, pending.device, pending.deviceID)
+	if pending.clientHeaders != (shareHandoffClientHeaders{}) {
+		logoutCtx = context.WithValue(logoutCtx, shareHandoffClientHeadersKey{}, pending.clientHeaders)
+	}
+	rt.logoutUpstreamWithContext(logoutCtx, pending.siteID, token, pending.egressNodeID)
+}
+
+func decodeShareLoginJSONBody(raw []byte, contentEncoding string) ([]byte, error) {
+	encoding := strings.ToLower(strings.TrimSpace(contentEncoding))
+	switch encoding {
+	case "", "identity":
+		return raw, nil
+	case "gzip":
+		gr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		defer gr.Close()
+		unpacked, err := io.ReadAll(io.LimitReader(gr, shareLoginResponseLimit+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(unpacked) > shareLoginResponseLimit {
+			return nil, errors.New("decompressed login response exceeds limit")
+		}
+		return unpacked, nil
+	default:
+		return nil, fmt.Errorf("unsupported login response encoding %q", encoding)
+	}
+}
+
 func (c *shareLoginCapture) finish(pending *shareLoginPending) {
 	if c.passthrough {
 		return
@@ -1930,26 +2030,43 @@ func (c *shareLoginCapture) finish(pending *shareLoginPending) {
 	}
 	bodyBytes := c.buffer.Bytes()
 	if status == http.StatusOK && pending != nil {
+		if c.overflowed {
+			log.Printf("share login: upstream 200 response exceeded %d bytes limit on site #%d", shareLoginResponseLimit, pending.siteID)
+			if leakedToken := extractBestEffortShareLoginToken(bodyBytes); leakedToken != "" {
+				pending.rt.cleanupFailedShareLoginToken(pending, leakedToken)
+			}
+			writeShareJSONError(c.target, http.StatusBadGateway, "源站登录响应过大，请稍后重试")
+			return
+		}
+		decodedBody, decodeErr := decodeShareLoginJSONBody(bodyBytes, c.headers.Get("Content-Encoding"))
+		if decodeErr != nil {
+			log.Printf("share login: decode upstream 200 response on site #%d: %v", pending.siteID, decodeErr)
+			writeShareJSONError(c.target, http.StatusBadGateway, "源站登录响应异常，请稍后重试")
+			return
+		}
 		var payload struct {
 			AccessToken string `json:"AccessToken"`
 			User        struct {
 				ID string `json:"Id"`
 			} `json:"User"`
 		}
-		if err := json.Unmarshal(bodyBytes, &payload); err == nil && strings.TrimSpace(payload.AccessToken) != "" {
-			if err := pending.rt.registerSession(pending, payload.AccessToken, strings.TrimSpace(payload.User.ID)); err != nil {
-				log.Printf("share login: record session: %v", err)
-				logoutCtx := withShareLogoutIdentity(context.Background(), pending.client, pending.device, pending.deviceID)
-				if pending.clientHeaders != (shareHandoffClientHeaders{}) {
-					logoutCtx = context.WithValue(logoutCtx, shareHandoffClientHeadersKey{}, pending.clientHeaders)
-				}
-				pending.rt.logoutUpstreamWithContext(logoutCtx, pending.siteID, payload.AccessToken, pending.egressNodeID)
-				writeShareJSONError(c.target, http.StatusServiceUnavailable, "登录状态保存失败，请稍后重试")
-				return
+		if err := json.Unmarshal(decodedBody, &payload); err != nil || strings.TrimSpace(payload.AccessToken) == "" {
+			log.Printf("share login: invalid upstream 200 login payload on site #%d: %v", pending.siteID, err)
+			if leakedToken := extractBestEffortShareLoginToken(decodedBody); leakedToken != "" {
+				pending.rt.cleanupFailedShareLoginToken(pending, leakedToken)
 			}
+			writeShareJSONError(c.target, http.StatusBadGateway, "源站登录响应异常，请稍后重试")
+			return
+		}
+		token := strings.TrimSpace(payload.AccessToken)
+		if err := pending.rt.registerSession(pending, token, strings.TrimSpace(payload.User.ID)); err != nil {
+			log.Printf("share login: record session: %v", err)
+			pending.rt.cleanupFailedShareLoginToken(pending, token)
+			writeShareJSONError(c.target, http.StatusServiceUnavailable, "登录状态保存失败，请稍后重试")
+			return
 		}
 		if pending.virtualServerID != "" {
-			if rewritten := rewriteShareLoginResponseServerID(bodyBytes, pending.virtualServerID); len(rewritten) > 0 {
+			if rewritten := rewriteShareLoginResponseServerID(decodedBody, pending.virtualServerID); len(rewritten) > 0 {
 				bodyBytes = rewritten
 				c.headers.Del("Content-Encoding")
 				c.headers.Set("Content-Length", strconv.Itoa(len(bodyBytes)))
@@ -2442,15 +2559,15 @@ func (rt *shareUserRuntime) revokeSessionLocked(tokenHash string) (shareStoredSe
 }
 
 func (rt *shareUserRuntime) logoutStoredShareSession(ctx context.Context, session shareStoredSession) {
+	logoutCtx := withShareLogoutIdentity(ctx, session.Client, session.DeviceName, session.DeviceID)
 	if session.orderAttempt.CleanupCipher != "" {
-		rt.logoutStoredOrderAttempt(ctx, session.SiteID, session.orderAttempt)
+		rt.logoutStoredOrderAttempt(logoutCtx, session.SiteID, session.orderAttempt)
 	}
 	activeCipher := session.upstreamCiphertext
 	if activeCipher == "" {
 		activeCipher = session.ciphertext
 	}
 	if token, err := decryptSiteAccountSecret(activeCipher); err == nil && token != "" {
-		logoutCtx := withShareLogoutIdentity(ctx, session.Client, session.DeviceName, session.DeviceID)
 		rt.logoutUpstreamWithContext(logoutCtx, session.SiteID, token, session.egressNodeID)
 	}
 }
@@ -2683,6 +2800,9 @@ func newShareLogoutFunc(transport http.RoundTripper, target *url.URL, policy UAH
 			if response.StatusCode != http.StatusUnauthorized || (viaEdge && response.Header.Get(edgeOrderSourceUnauthorizedHeader) != "1") {
 				return fmt.Errorf("upstream logout returned %d", response.StatusCode)
 			}
+		}
+		if response.StatusCode >= 300 && response.StatusCode < 400 {
+			return fmt.Errorf("upstream logout redirected (%d)", response.StatusCode)
 		}
 		if response.StatusCode >= 400 &&
 			response.StatusCode != http.StatusUnauthorized &&

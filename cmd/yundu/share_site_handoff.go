@@ -543,7 +543,8 @@ func (rt *shareUserRuntime) handoffPersonalRouteSite(
 	}
 	committed = true
 	if entry.upstreamToken != "" {
-		rt.logoutUpstream(oldSiteID, entry.upstreamToken, entry.egressNodeID)
+		logoutCtx := withShareLogoutIdentity(ctx, entry.clientName, entry.deviceName, entry.deviceID)
+		rt.logoutUpstreamWithContext(logoutCtx, oldSiteID, entry.upstreamToken, entry.egressNodeID)
 	}
 
 	log.Printf("[%s] seamless personal-route site switch: user #%d site #%d -> #%d (client_uid=%s -> upstream_uid=%s)",

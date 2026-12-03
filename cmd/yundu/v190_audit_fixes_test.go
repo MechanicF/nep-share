@@ -384,8 +384,8 @@ func TestV190LogoutReusesDeviceIdentityAndBlocksRedirects(t *testing.T) {
 	target, _ := url.Parse(upstream.URL)
 	logoutFn := newShareLogoutFunc(http.DefaultTransport, target, UAHeaderPolicy{}, upstreamHeaderPolicy{})
 	redirectLogout.Store(true)
-	if err := logoutFn(withShareLogoutIdentity(context.Background(), "SenPlayer", "iPad", "dev-ipad-9"), "tok-secret"); err != nil {
-		t.Fatalf("non-strict logout on 302 should stop cleanly without error, got %v", err)
+	if err := logoutFn(withShareLogoutIdentity(context.Background(), "SenPlayer", "iPad", "dev-ipad-9"), "tok-secret"); err == nil || !strings.Contains(err.Error(), "redirected (302)") {
+		t.Fatalf("non-strict logout on 302 should stop redirect and return redirect error, got %v", err)
 	}
 	if thirdPartyHit.Load() != 0 {
 		t.Fatalf("logout followed cross-origin redirect and leaked credentials (%d hits)", thirdPartyHit.Load())
