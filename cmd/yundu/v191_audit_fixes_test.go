@@ -786,8 +786,11 @@ func TestV191AssetCacheSharesTaggedEmbyItemImagesAcrossUsers(t *testing.T) {
 	if cReqA == nil || cReqB == nil {
 		t.Fatalf("expected both tagged Emby item image requests to be cacheable")
 	}
-	if cReqA.key != cReqB.key {
-		t.Fatalf("tagged Emby item images did not share cache key across users: A=%s B=%s", cReqA.key, cReqB.key)
+	if cReqA.sharedKey == "" || cReqA.sharedKey != cReqB.sharedKey {
+		t.Fatalf("tagged Emby item images did not share public cache key across users: A=%s B=%s", cReqA.sharedKey, cReqB.sharedKey)
+	}
+	if cReqA.key == cReqB.key {
+		t.Fatalf("per-identity fallback keys must remain isolated across users")
 	}
 
 	resp := &http.Response{

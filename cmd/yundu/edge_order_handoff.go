@@ -290,6 +290,23 @@ func (rt *shareUserRuntime) handoffEdgeBalanceOrder(ctx context.Context, inst *P
 	}
 
 	ctx = context.WithoutCancel(ctx)
+	if entry.edgeOrderRecovery == edgeOrderLogoutPending && entry.edgeOrderAttempt.NodeID == 0 && eval.shouldHandoff {
+		oldCleanupDecision, oldCleanupErr := resolveEdgeFullCleanupDecision(rt.pm, inst.Site, entry.egressNodeID)
+		if oldCleanupErr == nil {
+			if err := edgeOrderLogout(ctx, inst, r, oldCleanupDecision, entry, entry.upstreamToken); err == nil {
+				entry.edgeOrderRecovery = edgeOrderOldLoggedOut
+				if status, _ := rt.recordEdgeOrderState(hash, entry); status != 0 {
+					entry.edgeOrderRecovery = edgeOrderLogoutPending
+				}
+			} else {
+				log.Printf("[%s] edge_full recovery old logout retry failed: %v", inst.Site.Name, err)
+				if oldErr != nil {
+					rt.deferEdgeOrderRetry(hash)
+					return http.StatusServiceUnavailable, edgeOrderUnavailable
+				}
+			}
+		}
+	}
 	if attempt := entry.edgeOrderAttempt; attempt.NodeID != 0 {
 		decision, _, err := resolveEdgeFullDecision(rt.pm, inst.Site, clientIP, attempt.NodeID, false)
 		if err != nil {

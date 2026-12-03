@@ -671,17 +671,24 @@ func (n *edgeNodeLiveState) statusAt(now time.Time) string {
 	return "offline"
 }
 
-func (n *edgeNodeLiveState) routableAt(now time.Time) bool {
+func (n *edgeNodeLiveState) reachableForControlAt(now time.Time) bool {
 	if n == nil || !n.enabled || !n.isOnline(now) || n.tokenPlain == "" {
-		return false
-	}
-	if n.quota > 0 && n.totalUsed() >= n.quota {
 		return false
 	}
 	if n.publicHost != "" && n.tlsMode == edgeNodeTLSModeAuto && !n.tlsActive {
 		return false
 	}
 	return n.publicURL() != ""
+}
+
+func (n *edgeNodeLiveState) routableAt(now time.Time) bool {
+	if !n.reachableForControlAt(now) {
+		return false
+	}
+	if n.quota > 0 && n.totalUsed() >= n.quota {
+		return false
+	}
+	return true
 }
 
 func (n *edgeNodeLiveState) isISPTripped(group string) bool {
@@ -1408,6 +1415,28 @@ func (rt *edgeNodeRuntime) selectNodeForSessionDispatch(clientIP, shareTokenHash
 }
 
 // nodeDecisionByID returns a routable edge decision for a specific node ID.
+// nodeCleanupDecisionByID returns an edge node decision whenever the node is
+// still online and reachable for control-plane cleanup (retire/logout), even if
+// it is no longer routable for new traffic due to quota exhaustion or ISP trip.
+func (rt *edgeNodeRuntime) nodeCleanupDecisionByID(nodeID int64) (edgeRouteDecision, bool) {
+	if rt == nil || nodeID <= 0 {
+		return edgeRouteDecision{}, false
+	}
+	now := time.Now()
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	node := rt.nodes[nodeID]
+	if node == nil || !node.reachableForControlAt(now) {
+		return edgeRouteDecision{}, false
+	}
+	return edgeRouteDecision{
+		NodeID:    node.id,
+		NodeName:  node.name,
+		PublicURL: node.publicURL(),
+		Token:     node.tokenPlain,
+	}, true
+}
+
 func (rt *edgeNodeRuntime) nodeDecisionByID(nodeID int64) (edgeRouteDecision, bool) {
 	if rt == nil || nodeID <= 0 {
 		return edgeRouteDecision{}, false

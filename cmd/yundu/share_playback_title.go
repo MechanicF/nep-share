@@ -226,23 +226,12 @@ func (rt *shareUserRuntime) trackPlaybackTitle(ctx context.Context, inst *ProxyI
 		return
 	}
 	current := act.mediaTitle.current
-	paused := report.paused
-	if paused == nil && current != nil && current.identity.matches(report.identity) {
-		paused = current.paused
-	}
-	if paused == nil && !report.start && !report.stop && !act.pausedSince.IsZero() {
-		inherited := true
-		paused = &inherited
-	}
-	if !report.stop && (paused == nil || !*paused) {
-		act.pausedSince = time.Time{}
+	// Pause state and concurrency slot ownership are managed solely by
+	// acquireRequestActivityForSite; title tracking reads the settled state.
+	if !report.stop && act.pausedSince.IsZero() {
 		if user := rt.users[entry.userID]; user != nil {
 			user.lastWatchedMS = max(user.lastWatchedMS, at.UnixMilli())
 		}
-	} else if !report.stop && paused != nil && *paused && act.pausedSince.IsZero() {
-		act.pausedSince = at
-	} else if report.stop {
-		act.pausedSince = time.Time{}
 	}
 	now := time.Now()
 	if current == nil || !current.identity.matches(report.identity) || current.metadata != (playbackItemMetadata{}) || now.Before(current.retryAfter) {

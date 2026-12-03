@@ -69,13 +69,16 @@ type assetCache struct {
 type assetCacheContextKey struct{}
 
 type assetCacheRequest struct {
-	key         string
-	metaName    string
-	bodyName    string
-	metaPath    string
-	bodyPath    string
-	method      string
-	sharedImage bool
+	key            string
+	metaName       string
+	bodyName       string
+	metaPath       string
+	bodyPath       string
+	method         string
+	sharedImage    bool
+	sharedKey      string
+	sharedMetaName string
+	sharedBodyName string
 }
 
 func newAssetCache(dir string) *assetCache {
@@ -186,41 +189,67 @@ func canonicalSharedEmbyImageURL(target *url.URL) string {
 	return cloned.String()
 }
 
+func assetCacheHasPublicDirective(cacheControl string) bool {
+	for _, part := range strings.Split(strings.ToLower(cacheControl), ",") {
+		directive := strings.TrimSpace(part)
+		if directive == "" {
+			continue
+		}
+		if name, _, ok := strings.Cut(directive, "="); ok {
+			directive = strings.TrimSpace(name)
+		}
+		if directive == "public" || directive == "s-maxage" {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *assetCache) request(site Site, r *http.Request, target *url.URL) *assetCacheRequest {
 	if c == nil || !assetCacheRequestEligible(site, r, target) {
 		return nil
 	}
-	sharedImage := isSharedTaggedEmbyItemImage(target)
-	targetKey := target.String()
-	identity := assetCacheIdentity(r)
-	if sharedImage {
-		// Content-addressed Emby item posters/backdrops carrying a tag parameter
-		// are shared across users and devices within the same site, avoiding
-		// redundant upstream fetches and duplicate disk entries.
-		targetKey = canonicalSharedEmbyImageURL(target)
-		identity = "shared-emby-item-image"
-	}
 	raw := strings.Join([]string{
 		strconv.FormatInt(site.ID, 10),
-		targetKey,
+		target.String(),
 		r.Header.Get("Accept"),
 		r.Header.Get("Accept-Encoding"),
-		identity,
+		assetCacheIdentity(r),
 	}, "\n")
 	digest := sha256.Sum256([]byte(raw))
 	key := fmt.Sprintf("%x", digest[:])
 	relDir := filepath.Join(strconv.FormatInt(site.ID, 10), key[:2])
 	metaName := filepath.Join(relDir, key+".json")
 	bodyName := filepath.Join(relDir, key+".body")
-	return &assetCacheRequest{
-		key:         key,
-		method:      r.Method,
-		metaName:    metaName,
-		bodyName:    bodyName,
-		metaPath:    filepath.Join(c.dir, metaName),
-		bodyPath:    filepath.Join(c.dir, bodyName),
-		sharedImage: sharedImage,
+	req := &assetCacheRequest{
+		key:      key,
+		method:   r.Method,
+		metaName: metaName,
+		bodyName: bodyName,
+		metaPath: filepath.Join(c.dir, metaName),
+		bodyPath: filepath.Join(c.dir, bodyName),
 	}
+	if isSharedTaggedEmbyItemImage(target) {
+		// Content-addressed Emby item posters/backdrops carrying a tag parameter
+		// may use the v2 site-shared cache slot only when upstream explicitly
+		// authorizes shared caching via Cache-Control: public or s-maxage.
+		// Responses without explicit public caching stay isolated in req.key.
+		sharedRaw := strings.Join([]string{
+			strconv.FormatInt(site.ID, 10),
+			canonicalSharedEmbyImageURL(target),
+			r.Header.Get("Accept"),
+			r.Header.Get("Accept-Encoding"),
+			"shared-emby-item-image-v2",
+		}, "\n")
+		sharedDigest := sha256.Sum256([]byte(sharedRaw))
+		sharedKey := fmt.Sprintf("%x", sharedDigest[:])
+		sharedRelDir := filepath.Join(strconv.FormatInt(site.ID, 10), sharedKey[:2])
+		req.sharedImage = true
+		req.sharedKey = sharedKey
+		req.sharedMetaName = filepath.Join(sharedRelDir, sharedKey+".json")
+		req.sharedBodyName = filepath.Join(sharedRelDir, sharedKey+".body")
+	}
+	return req
 }
 
 func (c *assetCache) openRoot(create bool) (*os.Root, error) {
@@ -347,6 +376,33 @@ func (c *assetCache) clearSite(siteID int64) error {
 	return root.RemoveAll(strconv.FormatInt(siteID, 10))
 }
 
+func (c *assetCache) readEntryLocked(root *os.Root, metaName, bodyName string, now time.Time) (*assetCacheHit, error) {
+	metaBytes, err := root.ReadFile(metaName)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var meta assetCacheMeta
+	if json.Unmarshal(metaBytes, &meta) != nil || meta.ExpiresAtMS <= now.UnixMilli() || meta.Size < 0 || meta.Size > maxAssetCacheObject {
+		_ = root.Remove(metaName)
+		_ = root.Remove(bodyName)
+		return nil, nil
+	}
+	body, err := root.ReadFile(bodyName)
+	if err != nil || int64(len(body)) != meta.Size {
+		_ = root.Remove(metaName)
+		_ = root.Remove(bodyName)
+		return nil, nil
+	}
+	meta.AccessedAtMS = now.UnixMilli()
+	if updated, err := json.Marshal(meta); err == nil {
+		_ = root.WriteFile(metaName, updated, 0600)
+	}
+	return &assetCacheHit{meta: meta, body: body}, nil
+}
+
 func (c *assetCache) read(req *assetCacheRequest, now time.Time) (*assetCacheHit, error) {
 	if c == nil || req == nil {
 		return nil, nil
@@ -361,30 +417,12 @@ func (c *assetCache) read(req *assetCacheRequest, now time.Time) (*assetCacheHit
 		return nil, err
 	}
 	defer root.Close()
-	metaBytes, err := root.ReadFile(req.metaName)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+	if req.sharedImage && req.sharedMetaName != "" && req.sharedBodyName != "" {
+		if hit, err := c.readEntryLocked(root, req.sharedMetaName, req.sharedBodyName, now); err != nil || hit != nil {
+			return hit, err
 		}
-		return nil, err
 	}
-	var meta assetCacheMeta
-	if json.Unmarshal(metaBytes, &meta) != nil || meta.ExpiresAtMS <= now.UnixMilli() || meta.Size < 0 || meta.Size > maxAssetCacheObject {
-		_ = root.Remove(req.metaName)
-		_ = root.Remove(req.bodyName)
-		return nil, nil
-	}
-	body, err := root.ReadFile(req.bodyName)
-	if err != nil || int64(len(body)) != meta.Size {
-		_ = root.Remove(req.metaName)
-		_ = root.Remove(req.bodyName)
-		return nil, nil
-	}
-	meta.AccessedAtMS = now.UnixMilli()
-	if updated, err := json.Marshal(meta); err == nil {
-		_ = root.WriteFile(req.metaName, updated, 0600)
-	}
-	return &assetCacheHit{meta: meta, body: body}, nil
+	return c.readEntryLocked(root, req.metaName, req.bodyName, now)
 }
 
 func assetCacheResponseEligible(resp *http.Response, body []byte) bool {
@@ -432,10 +470,13 @@ func (c *assetCache) write(site Site, req *assetCacheRequest, resp *http.Respons
 	if c == nil || req == nil || !assetCacheResponseEligible(resp, body) {
 		return nil
 	}
-	if req.sharedImage {
+	metaName := req.metaName
+	bodyName := req.bodyName
+	if req.sharedImage && req.sharedMetaName != "" && req.sharedBodyName != "" {
 		mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-		if !strings.HasPrefix(strings.ToLower(mediaType), "image/") {
-			return nil
+		if strings.HasPrefix(strings.ToLower(mediaType), "image/") && assetCacheHasPublicDirective(resp.Header.Get("Cache-Control")) {
+			metaName = req.sharedMetaName
+			bodyName = req.sharedBodyName
 		}
 	}
 	meta := assetCacheMeta{
@@ -457,11 +498,11 @@ func (c *assetCache) write(site Site, req *assetCacheRequest, resp *http.Respons
 		return err
 	}
 	defer root.Close()
-	if err := root.MkdirAll(filepath.Dir(req.bodyName), 0700); err != nil {
+	if err := root.MkdirAll(filepath.Dir(bodyName), 0700); err != nil {
 		return err
 	}
-	bodyTmp := req.bodyName + ".tmp"
-	metaTmp := req.metaName + ".tmp"
+	bodyTmp := bodyName + ".tmp"
+	metaTmp := metaName + ".tmp"
 	if err := root.WriteFile(bodyTmp, body, 0600); err != nil {
 		return err
 	}
@@ -469,14 +510,14 @@ func (c *assetCache) write(site Site, req *assetCacheRequest, resp *http.Respons
 		_ = root.Remove(bodyTmp)
 		return err
 	}
-	if err := root.Rename(bodyTmp, req.bodyName); err != nil {
+	if err := root.Rename(bodyTmp, bodyName); err != nil {
 		_ = root.Remove(bodyTmp)
 		_ = root.Remove(metaTmp)
 		return err
 	}
-	if err := root.Rename(metaTmp, req.metaName); err != nil {
+	if err := root.Rename(metaTmp, metaName); err != nil {
 		_ = root.Remove(metaTmp)
-		_ = root.Remove(req.bodyName)
+		_ = root.Remove(bodyName)
 		return err
 	}
 	return c.enforceBudgetLocked(root, site)

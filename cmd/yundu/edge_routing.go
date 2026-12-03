@@ -113,6 +113,33 @@ func resolveEdgeFullDecision(pm *ProxyManager, site Site, clientIP string, sessi
 	return decision, lockedID, nil
 }
 
+// resolveEdgeFullCleanupDecision resolves the bound old egress for control-plane
+// playback retirement and upstream logout even when the node is quota-full or
+// ISP-tripped, as long as the node is still online and reachable.
+func resolveEdgeFullCleanupDecision(pm *ProxyManager, site Site, sessionEgressNodeID int64) (edgeRouteDecision, error) {
+	if site.EdgeRoutingMode != edgeRoutingModeEdgeFull {
+		return edgeRouteDecision{}, nil
+	}
+	if sessionEgressNodeID > 0 {
+		if pm == nil || pm.edges == nil {
+			return edgeRouteDecision{}, errEdgeFullNodeUnavailable
+		}
+		decision, ok := pm.edges.nodeCleanupDecisionByID(sessionEgressNodeID)
+		if !ok {
+			return edgeRouteDecision{}, errEdgeFullNodeUnavailable
+		}
+		return decision, nil
+	}
+	if sessionEgressNodeID < 0 {
+		masterName := defaultMasterNodeName
+		if pm != nil && pm.edges != nil {
+			masterName = pm.edges.masterDisplayName()
+		}
+		return edgeRouteDecision{NodeID: 0, NodeName: masterName}, nil
+	}
+	return edgeRouteDecision{}, errEdgeFullNodeUnavailable
+}
+
 type edgeEgressTransport struct {
 	base http.RoundTripper
 }

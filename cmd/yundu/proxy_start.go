@@ -318,6 +318,15 @@ func (pm *ProxyManager) StartSite(site Site) error {
 			}
 			stripPanelSessionSetCookies(resp.Header)
 			prefixPathIngressResponse(resp, effectivePrefix, target.Path)
+			if resp.Request != nil {
+				if capture, _ := resp.Request.Context().Value(shareLoginCaptureKey{}).(*shareLoginCapture); capture != nil && resp.StatusCode == http.StatusOK && resp.Body != nil {
+					resp.Body = &shareLoginLimitedBody{
+						rc:      resp.Body,
+						capture: capture,
+						limit:   shareLoginResponseLimit,
+					}
+				}
+			}
 			if err := prepareAssetCacheResponse(resp, pm.assetCache, site); err != nil {
 				return err
 			}
@@ -332,6 +341,11 @@ func (pm *ProxyManager) StartSite(site Site) error {
 				return
 			}
 			if isClientRequestCancellation(originalRequestContext(r.Context()), err) {
+				return
+			}
+			if errors.Is(err, context.DeadlineExceeded) && r.Context().Value(shareLoginCaptureKey{}) != nil {
+				log.Printf("[%s] share login upstream timed out: %v", site.Name, err)
+				writeShareJSONError(w, http.StatusGatewayTimeout, "源站登录响应超时，请稍后重试")
 				return
 			}
 			if errors.Is(err, errEdgeAgentEgressUnsupported) {
@@ -716,12 +730,16 @@ func (pm *ProxyManager) StartSite(site Site) error {
 		}
 		if shareLogin != nil {
 			for {
+				attemptCtx, attemptCancel := context.WithTimeout(r.Context(), shareLoginTotalTimeout)
 				shareCapture := newShareLoginCapture(rw)
-				if inst.progress != nil && inst.progress.ServeHTTP(shareCapture, r, finalProxy) {
+				attemptReq := r.WithContext(context.WithValue(attemptCtx, shareLoginCaptureKey{}, shareCapture))
+				if inst.progress != nil && inst.progress.ServeHTTP(shareCapture, attemptReq, finalProxy) {
+					attemptCancel()
 					shareCapture.finish(shareLogin)
 					return
 				}
-				finalProxy.ServeHTTP(shareCapture, r)
+				finalProxy.ServeHTTP(shareCapture, attemptReq)
+				attemptCancel()
 				if shareCapture.shouldFailover() {
 					prevID := shareLogin.currentAccountID()
 					if shareLogin.advanceCandidate(r) {

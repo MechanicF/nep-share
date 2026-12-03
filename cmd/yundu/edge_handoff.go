@@ -533,28 +533,67 @@ func (rt *shareUserRuntime) maybeHandoffEdgeFull(
 		}
 	}
 
-	// Re-resolve the bound old egress atomically right before logout so an edge
-	// that went offline after evaluation can never fall back to the master IP.
+	// Re-resolve the bound old egress for control-plane cleanup separately from
+	// traffic routability so quota-full or ISP-tripped edge nodes that are still
+	// online still retire active streams and log out upstream before handoff,
+	// while offline edge nodes never fall back to the master IP.
+	oldCleanupDecision, oldCleanupErr := resolveEdgeFullCleanupDecision(rt.pm, inst.Site, oldNodeID)
 	oldDecision, _, oldErr := resolveEdgeFullDecision(rt.pm, inst.Site, clientIP, oldNodeID, false)
-	if eval.currentRoutable && oldNodeID > 0 && oldErr != nil {
+	if eval.currentRoutable && oldNodeID > 0 && oldCleanupErr != nil {
 		log.Printf("[%s] edge_full handoff deferred: bound edge %s became unavailable before logout", site.Name, oldNodeName)
 		return http.StatusServiceUnavailable, edgeOrderUnavailable
 	}
 
-	// Step 1: Cleanly log out the old upstream token from its exact bound egress
-	// first so the upstream Emby server never sees two IPs active simultaneously.
-	if eval.currentRoutable && inst.shareLogout != nil && entry.upstreamToken != "" {
+	starting := isSharePlaybackStartRequest(r) || isShareActiveMediaRequest(r) || isPlaybackInfoRequest(r.URL.Path)
+
+	// Step 1: When the bound old egress is online/reachable (even if quota-full
+	// or ISP-tripped), retire active streams on that edge, close tracked
+	// WebSockets, and strictly log out the old upstream token via that egress
+	// before contacting any new node.
+	if oldCleanupErr == nil {
+		if oldCleanupDecision.NodeID > 0 {
+			status := retireEdgeOrderPlayback(ctx, oldCleanupDecision, inst.Site.ID, tokenHash)
+			if status == http.StatusConflict && starting {
+				wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+				ticker := time.NewTicker(150 * time.Millisecond)
+				defer ticker.Stop()
+				for status == http.StatusConflict {
+					select {
+					case <-ticker.C:
+						status = retireEdgeOrderPlayback(wait, oldCleanupDecision, inst.Site.ID, tokenHash)
+					case <-wait.Done():
+						return http.StatusServiceUnavailable, edgeOrderUnavailable
+					}
+				}
+				if wait.Err() != nil {
+					return http.StatusServiceUnavailable, edgeOrderUnavailable
+				}
+			}
+			if status != http.StatusNoContent {
+				if status != http.StatusConflict {
+					rt.deferEdgeOrderRetry(tokenHash)
+					log.Printf("[%s] edge_full auto-handoff: cannot retire playback on %s (HTTP %d)", site.Name, oldNodeName, status)
+				}
+				if eval.currentRoutable {
+					return 0, ""
+				}
+				return http.StatusServiceUnavailable, edgeOrderUnavailable
+			}
+		}
 		if !rt.closeEdgeFullSockets(ctx, tokenHash) {
 			return http.StatusServiceUnavailable, edgeOrderUnavailable
 		}
-		entry.edgeOrderRecovery = edgeOrderLogoutPending
-		if status, message := rt.recordEdgeOrderState(tokenHash, entry); status != 0 {
-			return status, message
-		}
-		if err := edgeOrderLogout(context.WithoutCancel(ctx), inst, r, oldDecision, entry, entry.upstreamToken); err != nil {
-			log.Printf("[%s] edge_full handoff old-node logout (%s): %v", site.Name, oldNodeName, err)
-			rt.deferEdgeOrderRetry(tokenHash)
-			return http.StatusServiceUnavailable, edgeOrderUnavailable
+		if inst.shareLogout != nil && entry.upstreamToken != "" {
+			entry.edgeOrderRecovery = edgeOrderLogoutPending
+			if status, message := rt.recordEdgeOrderState(tokenHash, entry); status != 0 {
+				return status, message
+			}
+			if err := edgeOrderLogout(context.WithoutCancel(ctx), inst, r, oldCleanupDecision, entry, entry.upstreamToken); err != nil {
+				log.Printf("[%s] edge_full handoff old-node logout (%s): %v", site.Name, oldNodeName, err)
+				rt.deferEdgeOrderRetry(tokenHash)
+				return http.StatusServiceUnavailable, edgeOrderUnavailable
+			}
 		}
 		entry.edgeOrderRecovery = edgeOrderOldLoggedOut
 		if status, _ := rt.recordEdgeOrderState(tokenHash, entry); status != 0 {
@@ -563,6 +602,8 @@ func (rt *shareUserRuntime) maybeHandoffEdgeFull(
 			return http.StatusServiceUnavailable, edgeOrderUnavailable
 		}
 	} else {
+		// Bound old edge node is genuinely offline/unreachable: never fall back
+		// to the Master IP for logout; fail over cleanly onto the online target.
 		entry.edgeOrderRecovery = edgeOrderOldLoggedOut
 		if status, message := rt.recordEdgeOrderState(tokenHash, entry); status != 0 {
 			return status, message

@@ -46,6 +46,8 @@ const (
 	shareSessionTouchInterval = time.Minute
 )
 
+var shareLoginTotalTimeout = 30 * time.Second
+
 const shareUserSchemaSQL = `
 CREATE TABLE IF NOT EXISTS share_users (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -319,12 +321,14 @@ type shareUserRuntime struct {
 	activity      map[string]*shareSessionActivity
 	playbackTitleSlots chan struct{}
 	drainTimer    *time.Timer
-	failures      map[string]*shareLoginFailure
-	revoking      map[int64]bool
-	flushMu       sync.Mutex
+	failures            map[string]*shareLoginFailure
+	revoking            map[int64]bool
+	inflightLoginTokens map[string]int
+	flushMu             sync.Mutex
 
-	handoffMu    sync.Mutex
-	handoffLocks map[string]*sync.Mutex
+	handoffMu       sync.Mutex
+	handoffLocks    map[string]*sync.Mutex
+	loginTokenLocks map[string]*sync.Mutex
 
 	capMu        sync.Mutex
 	capabilities map[string]shareCapabilityOwner
@@ -344,10 +348,12 @@ func newShareUserRuntime(db *DB, pm *ProxyManager) *shareUserRuntime {
 		lastSeen:      make(map[string]time.Time),
 		dirtyClientIP: make(map[string]string),
 		activity:      make(map[string]*shareSessionActivity),
-		playbackTitleSlots: make(chan struct{}, playbackTitleLookupSlots),
-		failures:      make(map[string]*shareLoginFailure),
-		revoking:      make(map[int64]bool),
-		handoffLocks:  make(map[string]*sync.Mutex),
+		playbackTitleSlots:  make(chan struct{}, playbackTitleLookupSlots),
+		failures:            make(map[string]*shareLoginFailure),
+		revoking:            make(map[int64]bool),
+		inflightLoginTokens: make(map[string]int),
+		handoffLocks:        make(map[string]*sync.Mutex),
+		loginTokenLocks:     make(map[string]*sync.Mutex),
 	}
 	if db != nil {
 		_ = db.syncAllSitesShareUsers()
@@ -1868,6 +1874,8 @@ func (rt *shareUserRuntime) upstreamCredentialCandidates(siteID, preferredAccoun
 // shareLoginCapture buffers the upstream login response so the access token
 // can be recorded before the response reaches the client, and headers stay
 // isolated until flushed so 401/403/429 account failover never leaks stale headers.
+type shareLoginCaptureKey struct{}
+
 type shareLoginCapture struct {
 	target      http.ResponseWriter
 	headers     http.Header
@@ -1875,7 +1883,61 @@ type shareLoginCapture struct {
 	buffer      bytes.Buffer
 	passthrough bool
 	overflowed  bool
+	timedOut    bool
 	wroteHeader bool
+}
+
+type shareLoginLimitedBody struct {
+	rc      io.ReadCloser
+	capture *shareLoginCapture
+	limit   int64
+	read    int64
+	closed  bool
+}
+
+func (b *shareLoginLimitedBody) Read(p []byte) (int, error) {
+	if b.closed {
+		return 0, io.EOF
+	}
+	remaining := b.limit + 1 - b.read
+	if remaining <= 0 {
+		b.capture.overflowed = true
+		b.closed = true
+		_ = b.rc.Close()
+		return 0, io.EOF
+	}
+	if int64(len(p)) > remaining {
+		p = p[:remaining]
+	}
+	n, err := b.rc.Read(p)
+	b.read += int64(n)
+	if b.read > b.limit {
+		b.capture.overflowed = true
+		b.closed = true
+		_ = b.rc.Close()
+		excess := int(b.read - b.limit)
+		if excess <= n {
+			n -= excess
+		}
+		return n, io.EOF
+	}
+	if err != nil && err != io.EOF {
+		if errors.Is(err, context.DeadlineExceeded) {
+			b.capture.timedOut = true
+		}
+		b.closed = true
+		_ = b.rc.Close()
+		return n, io.EOF
+	}
+	return n, err
+}
+
+func (b *shareLoginLimitedBody) Close() error {
+	if b.closed {
+		return nil
+	}
+	b.closed = true
+	return b.rc.Close()
 }
 
 var shareLoginBestEffortTokenRE = regexp.MustCompile(`"(?i:AccessToken)"\s*:\s*"([^"\\\r\n]{8,512})"`)
@@ -1957,14 +2019,58 @@ func (c *shareLoginCapture) Write(b []byte) (int, error) {
 // Flush is a no-op while buffering; the whole response is written in finish.
 func (c *shareLoginCapture) Flush() {}
 
-func (rt *shareUserRuntime) shouldCleanupFailedLoginToken(siteID int64, token string, egressNodeID int64) bool {
+func (rt *shareUserRuntime) loginTokenLock(hash string) *sync.Mutex {
+	rt.handoffMu.Lock()
+	defer rt.handoffMu.Unlock()
+	if rt.loginTokenLocks == nil {
+		rt.loginTokenLocks = make(map[string]*sync.Mutex)
+	}
+	if mu, ok := rt.loginTokenLocks[hash]; ok {
+		return mu
+	}
+	if len(rt.loginTokenLocks) > 4096 {
+		rt.loginTokenLocks = make(map[string]*sync.Mutex)
+	}
+	mu := &sync.Mutex{}
+	rt.loginTokenLocks[hash] = mu
+	return mu
+}
+
+func (rt *shareUserRuntime) beginInflightLoginToken(token string) func() {
+	token = strings.TrimSpace(token)
+	if rt == nil || token == "" {
+		return func() {}
+	}
+	hash := shareTokenHash(token)
+	rt.mu.Lock()
+	if rt.inflightLoginTokens == nil {
+		rt.inflightLoginTokens = make(map[string]int)
+	}
+	rt.inflightLoginTokens[hash]++
+	rt.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			rt.mu.Lock()
+			if rt.inflightLoginTokens[hash] <= 1 {
+				delete(rt.inflightLoginTokens, hash)
+			} else {
+				rt.inflightLoginTokens[hash]--
+			}
+			rt.mu.Unlock()
+		})
+	}
+}
+
+func (rt *shareUserRuntime) shouldCleanupFailedLoginTokenLocked(siteID int64, token string) bool {
 	token = strings.TrimSpace(token)
 	if rt == nil || siteID <= 0 || token == "" {
 		return false
 	}
 	hash := shareTokenHash(token)
-	rt.mu.RLock()
-	defer rt.mu.RUnlock()
+	if rt.inflightLoginTokens[hash] > 0 {
+		return false
+	}
 	if existing, ok := rt.sessions[hash]; ok && existing.siteID == siteID {
 		return false
 	}
@@ -1976,24 +2082,79 @@ func (rt *shareUserRuntime) shouldCleanupFailedLoginToken(siteID int64, token st
 			return false
 		}
 	}
-	_ = egressNodeID
 	return true
 }
 
 func (rt *shareUserRuntime) cleanupFailedShareLoginToken(pending *shareLoginPending, token string) {
 	token = strings.TrimSpace(token)
-	if rt == nil || pending == nil || token == "" {
+	if rt == nil || pending == nil || token == "" || rt.pm == nil {
 		return
 	}
-	if !rt.shouldCleanupFailedLoginToken(pending.siteID, token, pending.egressNodeID) {
-		log.Printf("share login: skip rollback logout for reused active token on site #%d", pending.siteID)
+	hash := shareTokenHash(token)
+	tokLock := rt.loginTokenLock(hash)
+	tokLock.Lock()
+
+	rt.sessionStoreMu.Lock()
+	rt.mu.RLock()
+	canCleanup := rt.shouldCleanupFailedLoginTokenLocked(pending.siteID, token)
+	rt.mu.RUnlock()
+	rt.sessionStoreMu.Unlock()
+	if !canCleanup {
+		tokLock.Unlock()
+		log.Printf("share login: skip rollback logout for active/inflight token on site #%d", pending.siteID)
 		return
+	}
+
+	rt.pm.mu.RLock()
+	inst := rt.pm.proxies[pending.siteID]
+	rt.pm.mu.RUnlock()
+	if inst == nil || inst.shareLogout == nil {
+		tokLock.Unlock()
+		return
+	}
+	var egressTarget *edgeEgressTarget
+	if inst.Site.EdgeRoutingMode == edgeRoutingModeEdgeFull {
+		nodeID := inst.Site.EdgePinnedNodeID
+		if nodeID <= 0 {
+			nodeID = pending.egressNodeID
+		}
+		if nodeID > 0 {
+			if rt.pm.edges == nil {
+				tokLock.Unlock()
+				log.Printf("[%s] skip rollback logout: bound edge node #%d unavailable", inst.Site.Name, nodeID)
+				return
+			}
+			decision, ok := rt.pm.edges.nodeCleanupDecisionByID(nodeID)
+			if !ok {
+				tokLock.Unlock()
+				log.Printf("[%s] skip rollback logout: bound edge node #%d offline (preventing master IP leak)", inst.Site.Name, nodeID)
+				return
+			}
+			egressTarget = &edgeEgressTarget{
+				NodeID:    decision.NodeID,
+				NodeName:  decision.NodeName,
+				PublicURL: decision.PublicURL,
+				Token:     decision.Token,
+			}
+		}
 	}
 	logoutCtx := withShareLogoutIdentity(context.Background(), pending.client, pending.device, pending.deviceID)
 	if pending.clientHeaders != (shareHandoffClientHeaders{}) {
 		logoutCtx = context.WithValue(logoutCtx, shareHandoffClientHeadersKey{}, pending.clientHeaders)
 	}
-	rt.logoutUpstreamWithContext(logoutCtx, pending.siteID, token, pending.egressNodeID)
+	logout := inst.shareLogout
+	siteName := inst.Site.Name
+	go func() {
+		defer tokLock.Unlock()
+		ctx, cancel := context.WithTimeout(logoutCtx, shareLogoutTimeout)
+		defer cancel()
+		if egressTarget != nil {
+			ctx = withEdgeEgressTarget(ctx, *egressTarget)
+		}
+		if err := logout(ctx, token); err != nil {
+			log.Printf("[%s] share login rollback logout failed: %v", siteName, err)
+		}
+	}()
 }
 
 func decodeShareLoginJSONBody(raw []byte, contentEncoding string) ([]byte, error) {
@@ -2030,6 +2191,14 @@ func (c *shareLoginCapture) finish(pending *shareLoginPending) {
 	}
 	bodyBytes := c.buffer.Bytes()
 	if status == http.StatusOK && pending != nil {
+		if c.timedOut {
+			log.Printf("share login: upstream 200 response timed out on site #%d", pending.siteID)
+			if leakedToken := extractBestEffortShareLoginToken(bodyBytes); leakedToken != "" {
+				pending.rt.cleanupFailedShareLoginToken(pending, leakedToken)
+			}
+			writeShareJSONError(c.target, http.StatusGatewayTimeout, "源站登录响应超时，请稍后重试")
+			return
+		}
 		if c.overflowed {
 			log.Printf("share login: upstream 200 response exceeded %d bytes limit on site #%d", shareLoginResponseLimit, pending.siteID)
 			if leakedToken := extractBestEffortShareLoginToken(bodyBytes); leakedToken != "" {
@@ -2059,7 +2228,10 @@ func (c *shareLoginCapture) finish(pending *shareLoginPending) {
 			return
 		}
 		token := strings.TrimSpace(payload.AccessToken)
-		if err := pending.rt.registerSession(pending, token, strings.TrimSpace(payload.User.ID)); err != nil {
+		finishInflight := pending.rt.beginInflightLoginToken(token)
+		err := pending.rt.registerSession(pending, token, strings.TrimSpace(payload.User.ID))
+		finishInflight()
+		if err != nil {
 			log.Printf("share login: record session: %v", err)
 			pending.rt.cleanupFailedShareLoginToken(pending, token)
 			writeShareJSONError(c.target, http.StatusServiceUnavailable, "登录状态保存失败，请稍后重试")
@@ -2093,9 +2265,12 @@ func (rt *shareUserRuntime) registerSession(pending *shareLoginPending, token st
 	if rt.pm != nil && rt.pm.edges != nil && pending.clientIP != "" {
 		ispGroup = rt.pm.edges.lookupISPGroup(pending.clientIP)
 	}
+	tokLock := rt.loginTokenLock(hash)
+	tokLock.Lock()
 	rt.sessionStoreMu.Lock()
 	if err := rt.persistRegisteredSession(pending, hash, ciphertext, upstreamUID); err != nil {
 		rt.sessionStoreMu.Unlock()
+		tokLock.Unlock()
 		return err
 	}
 	rt.mu.Lock()
@@ -2127,6 +2302,7 @@ func (rt *shareUserRuntime) registerSession(pending *shareLoginPending, token st
 	maxDevices := pending.user.maxDevices
 	rt.mu.Unlock()
 	rt.sessionStoreMu.Unlock()
+	tokLock.Unlock()
 	if err := rt.enforceDeviceLimit(pending.user.id, pending.siteID, hash, pending.deviceID, maxDevices); err != nil {
 		log.Printf("share user %d: device limit: %v", pending.user.id, err)
 	}
@@ -2708,7 +2884,7 @@ func (rt *shareUserRuntime) logoutUpstreamWithContext(ctx context.Context, siteI
 				log.Printf("[%s] skip upstream logout: bound edge node #%d unavailable", inst.Site.Name, nodeID)
 				return
 			}
-			decision, ok := rt.pm.edges.nodeDecisionByID(nodeID)
+			decision, ok := rt.pm.edges.nodeCleanupDecisionByID(nodeID)
 			if !ok {
 				log.Printf("[%s] skip upstream logout: bound edge node #%d offline (preventing master IP leak)", inst.Site.Name, nodeID)
 				return
