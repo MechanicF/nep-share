@@ -203,6 +203,24 @@ func normalizePathPrefix(value string) (string, error) {
 	return "/" + value, nil
 }
 
+// routeSiteSelector returns the per-server route selector used in a share
+// user's personal-route address (/<prefix>/emby/<selector>).
+// A site with a path prefix uses it without the leading slash
+// (e.g. /69 -> "69"); a site without one (host ingress, e.g. EMOS) uses
+// its lowercased name (e.g. EMOS -> "emos").
+// Selectors must be unique across sites: when matching, path-prefix
+// selectors win over name selectors, so a host-ingress site whose name
+// collides with another site's path prefix can never shadow it.
+// NOTE: keep site names away from Emby API path names (System, Users,
+// Items, ...) — a host-ingress site named e.g. "System" would make
+// /emby/System/Info ambiguous for its users.
+func routeSiteSelector(site Site) string {
+	if prefix := strings.Trim(strings.TrimSpace(site.PathPrefix), "/"); prefix != "" {
+		return strings.ToLower(prefix)
+	}
+	return strings.ToLower(strings.TrimSpace(site.Name))
+}
+
 func ingressPathMatches(requestPath, prefix string) bool {
 	return prefix != "" && (requestPath == prefix || strings.HasPrefix(requestPath, prefix+"/"))
 }
@@ -241,6 +259,28 @@ func normalizeStrippedIngressRequestPath(requestURL *url.URL, prefix string) boo
 	requestURL.Path = normalized
 	requestURL.RawPath = ""
 	return true
+}
+
+// normalizeDuplicatedEmbyPrefix collapses a doubled Emby application base
+// ("/emby/emby/...") back to a single "/emby/...". Some clients (Hills,
+// CapyPlayer, Yamby, SenPlayer) append "/emby" to the server address without
+// checking whether it is already there; NEP Share's fixed client address
+// already ends in "/emby", so those clients request "/emby/emby/..." and the
+// upstream 404s (including login). WWPlayer does not append, so it still
+// needs the "/emby" in the address. Collapsing exactly one duplicate here
+// keeps both kinds of clients working. Start-of-path only; anything else is
+// left untouched.
+func normalizeDuplicatedEmbyPrefix(path string) string {
+	if len(path) < len("/emby/emby") {
+		return path
+	}
+	if strings.EqualFold(path, "/emby/emby") {
+		return path[:len("/emby")]
+	}
+	if len(path) >= len("/emby/emby/") && strings.EqualFold(path[:len("/emby/emby/")], "/emby/emby/") {
+		return path[:len("/emby/")] + path[len("/emby/emby/"):]
+	}
+	return path
 }
 
 // normalizeEmbeddedIngressPathPrefix fixes Emby/Jellyfin responses that place
@@ -298,21 +338,26 @@ func isKnownMediaApplicationRoute(pathValue string) bool {
 }
 
 func stripIngressPathPrefix(requestURL *url.URL, prefix string) {
-	if requestURL == nil || !ingressPathMatches(requestURL.Path, prefix) {
+	if requestURL == nil || prefix == "" || !ingressPathMatches(requestURL.Path, prefix) {
 		return
 	}
-	path := strings.TrimPrefix(requestURL.Path, prefix)
-	if path == "" {
-		path = "/"
-	}
-	requestURL.Path = path
-	if requestURL.RawPath != "" {
-		rawPrefix := (&url.URL{Path: prefix}).EscapedPath()
-		rawPath := strings.TrimPrefix(requestURL.RawPath, rawPrefix)
-		if rawPath == "" {
-			rawPath = "/"
+	rawPrefix := (&url.URL{Path: prefix}).EscapedPath()
+	for ingressPathMatches(requestURL.Path, prefix) {
+		path := strings.TrimPrefix(requestURL.Path, prefix)
+		if path == "" {
+			path = "/"
 		}
-		requestURL.RawPath = rawPath
+		requestURL.Path = path
+		if requestURL.RawPath != "" {
+			rawPath := strings.TrimPrefix(requestURL.RawPath, rawPrefix)
+			if rawPath == "" {
+				rawPath = "/"
+			}
+			requestURL.RawPath = rawPath
+		}
+		if path == "/" {
+			break
+		}
 	}
 	// Clients may append / to an entry URL that already ends in /. Collapse
 	// literal slashes at that boundary without changing escaped media paths.
@@ -753,7 +798,7 @@ func isPlaybackRequest(path string) bool {
 func isPlaybackRedirectEndpoint(pathValue string) bool {
 	pathValue = strings.ToLower(pathValue)
 	switch pathValue {
-	case "/emya/video", "/emby/emya/video":
+	case "/emya/video", "/emby/emya/video", "/emya/subtitle", "/emby/emya/subtitle":
 		return true
 	}
 	parts := strings.Split(pathValue, "/")
@@ -773,6 +818,37 @@ func isPlaybackInfoRequest(path string) bool {
 		return parts[0] == "" && parts[1] == "items" && parts[2] != "" && parts[3] == "playbackinfo"
 	}
 	return len(parts) == 5 && parts[0] == "" && parts[1] == "emby" && parts[2] == "items" && parts[3] != "" && parts[4] == "playbackinfo"
+}
+
+// isEmbyImageRequest reports whether path is an Emby image endpoint
+// (/Items/{id}/Images/{type}[/{index}] or /Users/{id}/Images/{type}[/{index}],
+// with or without the /emby prefix). Upstream usually answers these with a
+// redirect to a poster/backdrop host (TMDB, TheOtherDB, ...); following that
+// redirect inside the proxy keeps cover art loading for clients that cannot
+// reach the image host directly.
+func isEmbyImageRequest(path string) bool {
+	parts := strings.Split(strings.ToLower(path), "/")
+	if len(parts) > 1 && parts[1] == "emby" {
+		parts = append([]string{""}, parts[2:]...)
+	}
+	if len(parts) != 5 && len(parts) != 6 {
+		return false
+	}
+	if parts[0] != "" || parts[2] == "" || parts[3] != "images" || parts[4] == "" {
+		return false
+	}
+	if parts[1] != "items" && parts[1] != "users" {
+		return false
+	}
+	if len(parts) == 5 {
+		return true
+	}
+	for _, c := range parts[5] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return parts[5] != ""
 }
 
 func dynamicStructuredRequestSource(requestPath string) string {
@@ -804,7 +880,7 @@ func isDynamicRedirectEligibleRequest(r *http.Request) bool {
 	if r == nil || r.URL == nil || r.Method != http.MethodGet && r.Method != http.MethodHead || hasUpgradeIntent(r) {
 		return false
 	}
-	return isPlaybackRequest(r.URL.Path) || isPlaybackRedirectEndpoint(r.URL.Path) || isPlaybackInfoRequest(r.URL.Path) || dynamicStructuredRequestSource(r.URL.Path) != ""
+	return isPlaybackRequest(r.URL.Path) || isPlaybackRedirectEndpoint(r.URL.Path) || isPlaybackInfoRequest(r.URL.Path) || isEmbyImageRequest(r.URL.Path) || dynamicStructuredRequestSource(r.URL.Path) != ""
 }
 
 func isDynamicRedirectEligibleRequestForState(r *http.Request, state *dynamicSiteState) bool {

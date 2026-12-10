@@ -385,7 +385,7 @@ func main() {
 	}
 
 	log.Println("============================================================")
-	log.Printf("  Yundu (云渡) - Emby sharing and reverse proxy panel %s", appVersion)
+	log.Printf("  NEP Share - Emby sharing and reverse proxy panel %s", appVersion)
 	panelScheme := "http"
 	if panelTLSEnabled {
 		panelScheme = "https"

@@ -85,7 +85,7 @@ async function submit() {
       <div class="brand">
         <span class="brand-mark"><img :src="logo" alt="" /></span>
         <div>
-          <h1>云渡</h1>
+          <h1>NEP Share</h1>
           <p>Emby 分享与反代控制中心</p>
         </div>
       </div>

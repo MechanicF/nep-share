@@ -85,13 +85,15 @@ func TestPlaybackRedirectEndpointDynamicEligibilityAndLogging(t *testing.T) {
 	}
 }
 
-func startPlaybackRedirectEndpointTestSite(t *testing.T, app *App, targetURL, dnsHost string, factory dynamicTransportFactory) (*Site, int) {
+func startPlaybackRedirectEndpointTestSite(t *testing.T, app *App, targetURL string, dnsHosts []string, factory dynamicTransportFactory) (*Site, int) {
 	t.Helper()
 	app.pm.dynamicRuntime.resolver = dynamicIPResolverFunc(func(_ context.Context, host string) ([]net.IPAddr, error) {
-		if host != dnsHost {
-			return nil, fmt.Errorf("unexpected DNS host %q", host)
+		for _, dnsHost := range dnsHosts {
+			if host == dnsHost {
+				return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
+			}
 		}
-		return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
+		return nil, fmt.Errorf("unexpected DNS host %q", host)
 	})
 	app.pm.dynamicTransportFactory = factory
 	port := freePort(t)
@@ -138,7 +140,7 @@ func TestPlaybackRedirectEndpointFollowsCDNEndToEnd(t *testing.T) {
 	defer apiUpstream.Close()
 
 	captures := make(chan redirectRuntimeDialCapture, 1)
-	site, port := startPlaybackRedirectEndpointTestSite(t, app, apiUpstream.URL, "cdn.example.com", redirectRuntimeFactory(captures, func(*http.Request) string {
+	site, port := startPlaybackRedirectEndpointTestSite(t, app, apiUpstream.URL, []string{"cdn.example.com"}, redirectRuntimeFactory(captures, func(*http.Request) string {
 		return fmt.Sprintf("HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Length: %d\r\nContent-Range: bytes 0-9/20\r\nAccept-Ranges: bytes\r\nSet-Cookie: origin=secret\r\n\r\n%s", len(videoBody), videoBody)
 	}))
 
@@ -196,7 +198,7 @@ func TestPlaybackRedirectEndpointLeavesOrdinaryAPIRedirects(t *testing.T) {
 	defer apiUpstream.Close()
 
 	captures := make(chan redirectRuntimeDialCapture, 1)
-	_, port := startPlaybackRedirectEndpointTestSite(t, app, apiUpstream.URL, "cdn.example.com", redirectRuntimeFactory(captures, func(*http.Request) string {
+	_, port := startPlaybackRedirectEndpointTestSite(t, app, apiUpstream.URL, []string{"cdn.example.com"}, redirectRuntimeFactory(captures, func(*http.Request) string {
 		return "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 	}))
 

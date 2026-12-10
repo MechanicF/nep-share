@@ -34,7 +34,9 @@ const networkLabel = computed(() => {
 const fixedAddress = computed(() => {
   const u = me.value
   if (!u?.route_prefix) return ''
-  return u.route_url || (typeof window !== 'undefined' ? `${window.location.origin}${u.route_prefix}` : u.route_prefix)
+  const url = u.route_url || (typeof window !== 'undefined' ? `${window.location.origin}${u.route_prefix}` : u.route_prefix)
+  // NEP Share: the fixed address is a complete Emby server address.
+  return url.endsWith('/emby') ? url : `${url}/emby`
 })
 
 const hasPersonalRoute = computed(() => !!fixedAddress.value)
@@ -257,7 +259,7 @@ async function changePassword() {
       <div class="bar-inner">
         <div class="brand">
           <span class="brand-mark"><img :src="logo" alt="" /></span>
-          <span>云渡</span>
+          <span>NEP Share</span>
         </div>
         <div class="right">
           <span class="who">{{ session.username }}</span>
@@ -331,7 +333,7 @@ async function changePassword() {
         <template v-if="hasPersonalRoute">
           <section class="bento-section">
             <h2>客户端固定地址</h2>
-            <p class="faint hint">在 Emby 客户端里只需填写这一个地址，用你的账号密码登录。想换 Emby 服时把想看的服拖到下方第 1 位，回播放器首页下拉刷新即可无感生效，无需重新登录。</p>
+            <p class="faint hint">在 Emby 客户端里只需填写这一个地址，用你的账号密码登录。想换 Emby 服时把想看的服拖到下方第 1 位，回播放器首页下拉刷新即可无感生效，无需重新登录。有多个服时，也可以在下方直接添加每个服的地址。</p>
             <div class="fixed-addr">
               <span class="mono">{{ fixedAddress }}</span>
               <UiButton variant="primary" size="sm" @click="copy(fixedAddress)"><Copy />复制地址</UiButton>
@@ -413,6 +415,26 @@ async function changePassword() {
                 </UiButton>
               </li>
             </TransitionGroup>
+          </section>
+
+          <section v-if="me.servers?.filter(s => s.enabled).length > 1" class="bento-section">
+            <h2>服务器地址</h2>
+            <p class="faint hint">也可以在 Emby 客户端里直接添加某个服的地址，用你的账号和密码登录。标“个人路由”的走你的固定路由、流量计入个人统计、直达该服不用换首选；标“直连”的不计个人流量。</p>
+            <ul class="servers">
+              <li v-for="server in me.servers.filter(s => s.enabled)" :key="server.site_id">
+                <span class="name">{{ server.name }}</span>
+                <div v-for="addr in server.addresses" :key="addr" class="addr">
+                  <span class="addr-tag direct-tag">直连</span>
+                  <span class="mono">{{ addr }}</span>
+                  <UiButton variant="ghost" size="sm" icon aria-label="复制地址" @click="copy(addr)"><Copy /></UiButton>
+                </div>
+                <div v-if="server.route_address" class="addr">
+                  <span class="addr-tag route-tag">个人路由</span>
+                  <span class="mono">{{ server.route_address }}</span>
+                  <UiButton variant="ghost" size="sm" icon aria-label="复制地址" @click="copy(server.route_address)"><Copy /></UiButton>
+                </div>
+              </li>
+            </ul>
           </section>
         </template>
 
@@ -691,6 +713,24 @@ h2 { margin: 0; font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; }
   font-size: 11px;
   font-weight: 600;
   vertical-align: middle;
+}
+.addr-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.direct-tag {
+  background: var(--good-soft);
+  color: var(--good);
+}
+.route-tag {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .dm-guide {
   margin-top: 12px;

@@ -404,7 +404,19 @@ func (pm *ProxyManager) StartSite(site Site) error {
 			return
 		}
 		defer inst.endHTTPRequest(requestController)
+		// NEP Share: collapse a doubled "/emby/emby/..." prefix (some clients
+		// append "/emby" to an address that already ends in "/emby") before
+		// anything else looks at the path, so login and images work for both
+		// kinds of clients. Runs before the capability-path normalization so
+		// a doubled capability route is fixed too.
+		if normalized := normalizeDuplicatedEmbyPrefix(r.URL.Path); normalized != r.URL.Path {
+			r.URL.Path = normalized
+			r.URL.RawPath = ""
+		}
 		normalizeEmbeddedDynamicCapabilityRequestPath(r.URL)
+		if site.PathPrefix != "" && !isReservedDynamicRoute(r.URL.Path) {
+			stripIngressPathPrefix(r.URL, site.PathPrefix)
+		}
 		clientRequestContext := r.Context()
 		requestLogWriter := &requestLogResponseWriter{ResponseWriter: w}
 		requestLogEntry := newRequestLogEvent(site, r, inst.trustedProxies, policy)
@@ -486,6 +498,23 @@ func (pm *ProxyManager) StartSite(site Site) error {
 				finishEdgeFullRequest()
 			}()
 			trafficMeter.setShareUser(shareUser)
+			if shareUser == nil {
+				// NEP Share: attribute personal-route traffic to the
+				// route owner for metering only. A request through a
+				// share user's fixed address (api.1e.lol/<prefix>/...)
+				// carries the owner's identity in the route, even
+				// though login is pure passthrough and no share
+				// session exists. Counting only: this never
+				// authenticates, enforces quotas, or changes any
+				// other request handling. The route user is passed
+				// to the traffic meter alone, not to the general
+				// shareUser variable.
+				if routeUserID, isPersonalRoute := shareRouteUserFromContext(r.Context()); isPersonalRoute {
+					if routeUser := pm.shares.userStateByID(routeUserID); routeUser != nil {
+						trafficMeter.setShareUser(routeUser)
+					}
+				}
+			}
 			var profileVirtualServerID string
 			if routeUserID, isPersonalRoute := shareRouteUserFromContext(r.Context()); isPersonalRoute {
 				profileVirtualServerID = pm.shares.personalVirtualServerID(routeUserID)

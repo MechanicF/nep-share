@@ -169,6 +169,7 @@ func shouldInternallyFollowDynamicRedirect(r *http.Request) bool {
 	return isPlaybackRequest(path) ||
 		isPlaybackRedirectEndpoint(path) ||
 		isPlaybackInfoRequest(path) ||
+		isEmbyImageRequest(path) ||
 		dynamicStructuredRequestSource(path) != "" ||
 		isReservedDynamicRoute(path)
 }
@@ -551,6 +552,13 @@ func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http
 	if t.dynamicState != nil && t.dynamicState.runtime != nil {
 		selfTargets = t.dynamicState.runtime.selfTargets.Load()
 	}
+	// An image chain keeps the original Emby image path only on its first hop:
+	// the image host answers with its own paths (TheOtherDB redirects
+	// image.theotherdb.org to asset.theotherdb.org), so a later hop would no
+	// longer match the image predicate. Remember that this chain started as an
+	// image request so the whole chain keeps following redirects internally
+	// instead of minting another capability redirect for the client.
+	chainStartedAsImage := req != nil && req.URL != nil && isEmbyImageRequest(req.URL.Path)
 	dynamicActive := false
 	redirectsFollowed := 0
 	visited := map[string]struct{}{dynamicRedirectURLKey(req.URL): struct{}{}}
@@ -832,7 +840,7 @@ func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http
 			t.observe(dynamicObservationDecisionAllowed, dynamicObservationReasonRedirectAllowed, authority)
 			return replaceResponseWithMainVideoRedirect(resp, normalized), nil
 		}
-		if t.followUnknownRedirects && (t.boundManifestTransportFactory != nil || shouldInternallyFollowDynamicRedirect(req)) {
+		if t.followUnknownRedirects && (t.boundManifestTransportFactory != nil || chainStartedAsImage || shouldInternallyFollowDynamicRedirect(req)) {
 			if reasonCode := t.dynamicPolicy.validateTarget(req.URL, normalized, selfTargets); reasonCode != "" {
 				if retried, retryErr := retrySelfTargetWithUpstreamHeaders(reasonCode, normalized); retried {
 					if retryErr != nil {
@@ -862,7 +870,13 @@ func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http
 				}
 				return fail(dynamicObservationReasonAddressDenied, authority)
 			}
-			if !streamLeaseHeld {
+			// NEP Share: image chains skip the stream lease. The lease bounds
+			// concurrent long-lived video streams; an image fetch completes in
+			// milliseconds, but a library browse issues dozens of image follows
+			// at once and they were all denied with capacity_limit while video
+			// streams held the pool. DNS pinning, authority validation and
+			// every other check above still apply.
+			if !streamLeaseHeld && !chainStartedAsImage {
 				var acquired bool
 				streamRelease, acquired = t.dynamicState.acquireStream()
 				if !acquired {
@@ -966,7 +980,9 @@ func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http
 			}
 			return fail(dynamicObservationReasonAddressDenied, authority)
 		}
-		if !streamLeaseHeld {
+		// NEP Share: image chains skip the stream lease (see the first follow
+		// block above for why).
+		if !streamLeaseHeld && !chainStartedAsImage {
 			var acquired bool
 			streamRelease, acquired = t.dynamicState.acquireStream()
 			if !acquired {

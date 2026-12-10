@@ -163,6 +163,7 @@ type shareSelfSite struct {
 	Active       bool     `json:"active"`
 	DirectStream bool     `json:"direct_stream,omitempty"`
 	Addresses    []string `json:"addresses"`
+	RouteAddress string   `json:"route_address,omitempty"`
 }
 
 type shareSelfNetwork struct {
@@ -283,8 +284,17 @@ func (a *App) buildShareSelfView(user *storedShareUser, r *http.Request) shareSe
 			continue
 		}
 		addresses := []string{}
-		if site.Enabled && view.RoutePrefix == "" {
+		if site.Enabled {
 			addresses = a.siteProxyLinesFrom(*site, origin)
+		}
+		// NEP Share per-server route address: the user's fixed route plus
+		// /emby/<selector>, reaching this site directly without switching
+		// the preferred site. Only for users with a personal route.
+		routeAddress := ""
+		if site.Enabled && view.RoutePrefix != "" && view.RouteURL != "" {
+			if selector := routeSiteSelector(*site); selector != "" {
+				routeAddress = strings.TrimRight(view.RouteURL, "/") + "/" + selector
+			}
 		}
 		view.Servers = append(view.Servers, shareSelfSite{
 			SiteID:       site.ID,
@@ -293,6 +303,7 @@ func (a *App) buildShareSelfView(user *storedShareUser, r *http.Request) shareSe
 			Active:       assigned.Active,
 			DirectStream: site.MainVideoStreamMode == mainVideoStreamModeDirect,
 			Addresses:    addresses,
+			RouteAddress: routeAddress,
 		})
 	}
 	for i := range view.Sites {

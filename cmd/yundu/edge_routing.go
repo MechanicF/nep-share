@@ -302,12 +302,34 @@ func writeEdgePlaybackRedirectWithGuard(w http.ResponseWriter, r *http.Request, 
 	if decision.NodeID <= 0 || decision.PublicURL == "" || decision.Token == "" || targetURL == nil {
 		return false
 	}
+	// NEP Share: personal-route playback has no share session, so the
+	// general shareUser is nil and the ticket would carry ShareUserID 0.
+	// The edge node then reports the video bytes as unattributed and the
+	// host drops them (ShareUserID > 0 gate), so only proxy-side traffic
+	// (images/API) ever reached the user's counter. Resolve the route
+	// owner here, for the ticket only, so edge playback bytes are
+	// metered to the route owner. The general shareUser variable is
+	// untouched, and no auth/session/quota handling changes.
+	// Side effects of carrying the owner's ID in the ticket: the node
+	// applies the owner's per-user speed limit (0 = unlimited, so no
+	// limit when unset) and refuses playback when the owner is blocked
+	// (disabled/expired/over quota) -- the same enforcement a session
+	// login already gets, so a disabled/expired account can no longer
+	// play through its personal route.
+	ticketUser := shareUser
+	if ticketUser == nil && r != nil && pm != nil && pm.shares != nil {
+		if routeUserID, isPersonalRoute := shareRouteUserFromContext(r.Context()); isPersonalRoute {
+			if routeUser := pm.shares.userStateByID(routeUserID); routeUser != nil {
+				ticketUser = routeUser
+			}
+		}
+	}
 	speedMbps := site.SpeedLimit
 	var shareUserID int64
-	if shareUser != nil {
-		shareUserID = shareUser.id
+	if ticketUser != nil {
+		shareUserID = ticketUser.id
 		if pm != nil && pm.shares != nil {
-			if userSpeed := pm.shares.effectiveSpeedLimitMbps(shareUser); userSpeed > 0 {
+			if userSpeed := pm.shares.effectiveSpeedLimitMbps(ticketUser); userSpeed > 0 {
 				if speedMbps == 0 || userSpeed < speedMbps {
 					speedMbps = userSpeed
 				}

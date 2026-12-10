@@ -34,7 +34,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
 )
 
 const (
@@ -890,6 +889,19 @@ func (rt *shareUserRuntime) routePrefixUserID(prefix string) (int64, bool) {
 	return userID, ok
 }
 
+// userStateByID returns the loaded share user state for id, or nil.
+// NEP Share metering only: personal-route traffic is attributed to the
+// route owner for counting purposes. It never grants a session and
+// never affects authentication, quotas, or any other enforcement.
+func (rt *shareUserRuntime) userStateByID(id int64) *shareUserState {
+	if rt == nil || id == 0 {
+		return nil
+	}
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	return rt.users[id]
+}
+
 // activeSiteID returns the first operational site in the share user's ordered
 // site list, falling back to the first assigned site if ProxyManager is absent.
 func (rt *shareUserRuntime) activeSiteID(userID int64) int64 {
@@ -914,6 +926,88 @@ func (rt *shareUserRuntime) activeSiteID(userID int64) int64 {
 	return 0
 }
 
+// matchRouteSiteSelector resolves a route selector segment to one of the
+// user's assigned sites. Path-prefix selectors are matched first;
+// host-ingress site names (lowercased) second, so a path prefix always
+// wins when a name collides with it. Returns 0 when nothing matches.
+// The segment right after /emby/ is usually an Emby API route (System,
+// Users, Items, ...), never a selector, so those skip the lookup.
+func (rt *shareUserRuntime) matchRouteSiteSelector(userID int64, segment string) int64 {
+	if rt == nil || userID == 0 || segment == "" || rt.db == nil {
+		return 0
+	}
+	if isKnownMediaApplicationRoute("/" + segment) {
+		return 0
+	}
+	rt.mu.RLock()
+	state := rt.users[userID]
+	var order []int64
+	if state != nil && len(state.siteOrder) > 0 {
+		order = append([]int64(nil), state.siteOrder...)
+	}
+	rt.mu.RUnlock()
+	if len(order) == 0 {
+		return 0
+	}
+	sites := make([]Site, 0, len(order))
+	for _, siteID := range order {
+		site, err := rt.db.GetSite(siteID)
+		if err != nil || site == nil {
+			continue
+		}
+		sites = append(sites, *site)
+	}
+	// Pass 1: path-prefix selectors.
+	for _, site := range sites {
+		if prefix := strings.Trim(strings.TrimSpace(site.PathPrefix), "/"); prefix != "" && strings.EqualFold(prefix, segment) {
+			return site.ID
+		}
+	}
+	// Pass 2: host-ingress site names (lowercased).
+	for _, site := range sites {
+		if name := strings.ToLower(strings.TrimSpace(site.Name)); name != "" && strings.EqualFold(name, segment) {
+			return site.ID
+		}
+	}
+	return 0
+}
+
+// resolveRouteSiteSelector checks whether a personal-route request targets
+// a specific site via /<prefix>/emby/<selector>/... (the route prefix has
+// already been stripped from the path by the caller). When the segment
+// after /emby/ matches one of the user's sites, the selector segment is
+// stripped so upstream only sees /emby/... and the site ID is returned.
+// A non-matching segment leaves the request untouched.
+func (rt *shareUserRuntime) resolveRouteSiteSelector(userID int64, r *http.Request) (int64, bool) {
+	if rt == nil || r == nil || r.URL == nil {
+		return 0, false
+	}
+	path := r.URL.Path
+	if len(path) < len("/emby/")+1 || !strings.EqualFold(path[:len("/emby/")], "/emby/") {
+		return 0, false
+	}
+	rest := path[len("/emby/"):]
+	segment := rest
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		segment = rest[:i]
+	}
+	if segment == "" {
+		return 0, false
+	}
+	siteID := rt.matchRouteSiteSelector(userID, segment)
+	if siteID == 0 {
+		return 0, false
+	}
+	remainder := rest[len(segment):] // "" or "/..."
+	if remainder == "" {
+		r.URL.Path = "/emby"
+	} else {
+		r.URL.Path = "/emby" + remainder
+	}
+	r.URL.RawPath = ""
+	return siteID, true
+}
+
 // resolveShareRouteTarget selects which site should serve a request arriving
 // on a share user's fixed personal prefix (e.g. /ws). New logins and
 // unauthenticated pre-login probes always hit the user's #1 active site; an
@@ -926,6 +1020,17 @@ func (rt *shareUserRuntime) resolveShareRouteTarget(userID int64, r *http.Reques
 	}
 	activeSite := rt.activeSiteID(userID)
 	now := time.Now()
+	// NEP Share per-server route: /<prefix>/emby/<selector>/... — when the
+	// segment after /emby/ matches one of this user's sites, that site
+	// serves this request instead of the preferred site. The selector
+	// segment is stripped (upstream only sees /emby/...). The login,
+	// token, draining and handoff logic below then runs against the
+	// selector site exactly as it would against the preferred site, so
+	// revocation, blocks and session rules still apply. A non-matching
+	// segment leaves activeSite (and the path) untouched.
+	if siteID, ok := rt.resolveRouteSiteSelector(userID, r); ok {
+		activeSite = siteID
+	}
 	if isShareLoginRequest(r) {
 		if activeSite == 0 {
 			return 0, http.StatusServiceUnavailable, "暂无可用服务器"
@@ -1661,110 +1766,11 @@ func (rt *shareUserRuntime) clearLoginFailures(key string) {
 }
 
 func (rt *shareUserRuntime) interceptLogin(w http.ResponseWriter, r *http.Request, site Site, clientIP string) (*http.Request, *shareLoginPending, *shareUserState, bool) {
-	if r.Body == nil {
-		return r, nil, nil, false
-	}
-	original := r.Body
-	buffered, err := io.ReadAll(io.LimitReader(original, shareLoginBodyLimit+1))
-	restore := func() *http.Request {
-		r.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(buffered), original), closer: original}
-		return r
-	}
-	if err != nil || len(buffered) > shareLoginBodyLimit {
-		return restore(), nil, nil, false
-	}
-	parsed, ok := parseShareLoginBody(r.Header.Get("Content-Type"), buffered)
-	if !ok || strings.TrimSpace(parsed.username) == "" {
-		return restore(), nil, nil, false
-	}
-	lookup := strings.ToLower(strings.TrimSpace(parsed.username))
-	rt.mu.RLock()
-	userID, known := rt.byName[lookup]
-	state := rt.users[userID]
-	var hash string
-	var assigned bool
-	var preferredAccount int64
-	if known && state != nil {
-		hash = state.passwordHash
-		preferredAccount, assigned = state.sites[site.ID]
-	}
-	rt.mu.RUnlock()
-	routeUserID, isPersonalRoute := shareRouteUserFromContext(r.Context())
-	if !known || state == nil || !assigned || (isPersonalRoute && userID != routeUserID) {
-		if isPersonalRoute {
-			_ = original.Close()
-			writeShareJSONError(w, http.StatusUnauthorized, "用户名或密码错误")
-			return r, nil, nil, true
-		}
-		// Not a share user for this site: keep the normal pass-through login.
-		return restore(), nil, nil, false
-	}
-	_ = original.Close()
-
-	now := time.Now()
-	failureKey := clientIP + "|" + lookup
-	if rt.loginBlocked(failureKey, now) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(shareLoginFailureWindow/time.Second)))
-		writeShareJSONError(w, http.StatusTooManyRequests, "登录失败次数过多，请稍后再试")
-		return r, nil, nil, true
-	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(parsed.password)) != nil {
-		rt.recordLoginFailure(failureKey, now)
-		writeShareJSONError(w, http.StatusUnauthorized, "用户名或密码错误")
-		return r, nil, nil, true
-	}
-	rt.clearLoginFailures(failureKey)
-	rt.mu.RLock()
-	reason := state.blockReasonLocked(now)
-	rt.mu.RUnlock()
-	if reason != "" {
-		writeShareJSONError(w, http.StatusUnauthorized, shareBlockMessage(reason))
-		return r, nil, nil, true
-	}
-	candidates, err := rt.upstreamCredentialCandidates(site.ID, preferredAccount)
-	if err != nil {
-		log.Printf("[%s] share login for %s: %v", site.Name, lookup, err)
-		writeShareJSONError(w, http.StatusServiceUnavailable, shareBlockMessage("account"))
-		return r, nil, nil, true
-	}
-	device := firstNonEmptyString(
-		embyRequestAuthorizationAttribute(r, "Device"),
-		r.Header.Get("X-Emby-Device-Name"),
-		queryParamCaseInsensitive(r, "X-Emby-Device-Name"),
-	)
-	client := firstNonEmptyString(
-		embyRequestAuthorizationAttribute(r, "Client"),
-		r.Header.Get("X-Emby-Client"),
-		queryParamCaseInsensitive(r, "X-Emby-Client"),
-	)
-	if decoded, err := url.QueryUnescape(device); err == nil {
-		device = decoded
-	}
-	deviceID := firstNonEmptyString(
-		embyRequestAuthorizationAttribute(r, "DeviceId"),
-		r.Header.Get("X-Emby-Device-Id"),
-		queryParamCaseInsensitive(r, "X-Emby-Device-Id"),
-	)
-	var virtualServerID string
-	if isPersonalRoute {
-		virtualServerID = rt.personalVirtualServerID(state.id)
-	}
-	pending := &shareLoginPending{
-		rt:              rt,
-		user:            state,
-		siteID:          site.ID,
-		siteName:        site.Name,
-		deviceID:        truncateShareText(deviceID, 128),
-		device:          truncateShareText(device, 128),
-		client:          truncateShareText(client, 128),
-		clientIP:        clientIP,
-		clientHeaders:   extractShareHandoffClientHeaders(r),
-		virtualServerID: virtualServerID,
-		parsed:          parsed,
-		candidates:      candidates,
-	}
-	pending.applyCandidate(r)
-	return r, pending, state, false
+	// NEP Share: pure reverse proxy. Logins are never intercepted;
+	// every AuthenticateByName request passes straight through to the
+	// upstream server, which validates the user's own credentials.
+	// Share login (代登) is disabled.
+	return r, nil, nil, false
 }
 
 func truncateShareText(value string, limit int) string {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Copy, Eye, EyeOff } from '@lucide/vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -20,6 +20,12 @@ const adminWatch = ref<ShareUser | null>(null)
 const loadingWatch = ref(true)
 const creatingWatch = ref(false)
 const revealWatchPass = ref(false)
+// NEP Share: the personal entry is a complete Emby server address.
+const adminWatchAddress = computed(() => {
+  const url = adminWatch.value?.route_url || adminWatch.value?.route_prefix || ''
+  if (!url) return ''
+  return url.endsWith('/emby') ? url : `${url}/emby`
+})
 
 async function loadAdminWatch() {
   loadingWatch.value = true
@@ -146,9 +152,9 @@ function manageAdminWatch() {
               <button v-if="adminWatch.password" type="button" aria-label="复制独立观影密码" @click="copyWatchPassword"><Copy /></button>
             </dd>
           </div>
-          <div v-if="adminWatch.route_url || adminWatch.route_prefix">
+          <div v-if="adminWatchAddress">
             <dt>个人专属入口</dt>
-            <dd class="mono">{{ adminWatch.route_url || adminWatch.route_prefix }}</dd>
+            <dd class="mono">{{ adminWatchAddress }}</dd>
           </div>
         </dl>
         <div class="watch-actions">

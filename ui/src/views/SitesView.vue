@@ -257,7 +257,7 @@ const menuItems = [
     <div v-else-if="loadError" class="empty-card"><p>{{ loadError }}</p><UiButton @click="load()">重试</UiButton></div>
     <div v-else-if="!sites.length" class="empty-card">
       <h2>还没有站点</h2>
-      <p>添加一个 Emby 源站，云渡会为它生成访问地址；也可以导入之前导出的配置。</p>
+      <p>添加一个 Emby 源站，NEP Share会为它生成访问地址；也可以导入之前导出的配置。</p>
       <div class="row-actions">
         <UiButton variant="primary" @click="edit()"><Plus />添加站点</UiButton>
         <UiButton @click="pickImport('json')">导入配置</UiButton>

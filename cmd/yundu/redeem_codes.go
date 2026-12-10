@@ -816,6 +816,11 @@ func (a *App) handleRedeemRegister(w http.ResponseWriter, r *http.Request) {
 	if origin != "" {
 		routeURL = strings.TrimRight(origin, "/") + routePrefix
 	}
+	// NEP Share: the fixed client address is a complete Emby server
+	// address, so include the /emby path segment.
+	if routeURL != "" && !strings.HasSuffix(routeURL, "/emby") {
+		routeURL += "/emby"
+	}
 	a.jsonResponse(w, http.StatusCreated, map[string]any{
 		"username":      username,
 		"route_prefix":  routePrefix,

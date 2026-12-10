@@ -32,6 +32,13 @@ let detailReqGen = 0
 
 const siteMap = computed(() => new Map(props.sites.map(s => [s.id, s])))
 
+// NEP Share: the personal address is a complete Emby server address.
+const routeAddress = computed(() => {
+  const url = detail.value?.route_url || detail.value?.route_prefix || ''
+  if (!url) return ''
+  return url.endsWith('/emby') ? url : `${url}/emby`
+})
+
 const assignedSites = computed(() =>
   draftSites.value
     .map(d => ({ draft: d, site: siteMap.value.get(d.site_id) }))
@@ -217,7 +224,7 @@ async function copyPassword() {
   if (detail.value?.password && (await copyText(detail.value.password))) toast.success('密码已复制')
 }
 async function copyRouteURL() {
-  const url = detail.value?.route_url || detail.value?.route_prefix
+  const url = routeAddress.value
   if (url && (await copyText(url))) toast.success('专属地址已复制')
 }
 
@@ -370,7 +377,7 @@ async function saveSites() {
         <div v-if="detail.route_prefix">
           <dt>专属地址</dt>
           <dd class="secret">
-            <span class="mono">{{ detail.route_url || detail.route_prefix }}</span>
+            <span class="mono">{{ routeAddress }}</span>
             <button type="button" aria-label="复制专属地址" @click="copyRouteURL"><Copy /></button>
           </dd>
         </div>

@@ -1,19 +1,19 @@
 <div align="center">
 
-<img src="web/static/favicon.svg" alt="云渡 Yundu" width="68" height="68" />
+<img src="web/static/favicon.svg" alt="NEP Share" width="68" height="68" />
 
-# 云渡 · Yundu
+# NEP Share
 
 **单文件 Emby 多站点反代 & 主从机三网智能分流面板**
 
 把多台 Emby 源站与手里闲置的线路鸡 / NAT 小鸡整合成丝滑的观影网络：<br/>
 **源站账号永不外泄 · 电信/联通/移动智能分流 · 同源单 IP 防封 · 账号联动弹幕反代**
 
-[![Release](https://img.shields.io/github/v/release/SonthyR/EMBY?style=flat-square&color=f95725&label=Release)](https://github.com/SonthyR/EMBY/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/SonthyR/EMBY/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/SonthyR/EMBY/actions/workflows/ci.yml)
-[![Docker](https://img.shields.io/badge/GHCR-yundu-2496ed?style=flat-square&logo=docker&logoColor=white)](https://github.com/SonthyR/EMBY/pkgs/container/yundu)
+[![Release](https://img.shields.io/github/v/release/MechanicF/nep-share?style=flat-square&color=f95725&label=Release)](https://github.com/MechanicF/nep-share/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/MechanicF/nep-share/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/MechanicF/nep-share/actions/workflows/ci.yml)
+[![Docker](https://img.shields.io/badge/GHCR-nep-share-2496ed?style=flat-square&logo=docker&logoColor=white)](https://github.com/MechanicF/nep-share/pkgs/container/nep-share)
 [![Go](https://img.shields.io/badge/Go-1.26+-00add8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![License](https://img.shields.io/github/license/SonthyR/EMBY?style=flat-square&color=16a34a)](LICENSE)
+[![License](https://img.shields.io/github/license/MechanicF/nep-share?style=flat-square&color=16a34a)](LICENSE)
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-111827?style=flat-square)](https://linux.do)
 
 [核心亮点](#核心亮点) · [界面预览](#界面预览) · [架构与分流](#架构与流量路径) · [快速部署](#快速部署) · [从机接入](#添加轻量从机vps--nat-小鸡) · [更新记录](CHANGELOG.md)
@@ -22,10 +22,10 @@
 
 ---
 
-## 为什么做云渡？
+## 为什么做 NEP Share？
 
 - **手里有多台线路鸡 / NAT 小鸡，想按三网就近加速 Emby**：一台主控统一管理，从机仅一个轻量 Go Agent（内存约 `15–25 MB`，支持 Debian / Ubuntu / Alpine / NAT 端口映射），电信 / 联通 / 移动各自按优先级、负载均衡与分时避峰自动调度。
-- **想把 Emby 安全分享给亲友，不想暴露源站密码，也不想折腾多套地址**：给朋友发独立账号 + 专属固定后缀（如 `/alice`），源站由云渡代登；朋友在自助页拖拽即可无感切服（正在播放不中断，看完自动切），还能防朋友忘关海外代理烧双倍流量。
+- **想把 Emby 安全分享给亲友，不想暴露源站密码，也不想折腾多套地址**：给朋友发独立账号 + 专属固定后缀（如 `/alice`），源站由 NEP Share 代登；朋友在自助页拖拽即可无感切服（正在播放不中断，看完自动切），还能防朋友忘关海外代理烧双倍流量。
 - **遇到限 IP 的严格源站或赠送弹幕 API**：支持**同源单 IP 全链路**与**指定从机出口弹幕反代**（Fail-Closed 强绑定，从机离线直接拒绝，绝不回落主机 IP 泄露），且弹幕与分享账号有效期实时联动。
 
 ---
@@ -89,7 +89,7 @@
 ```mermaid
 flowchart LR
     Client["Emby 客户端 / 播放器<br/>(SenPlayer / Forward / Hills / Yamby)"]
-    Master["云渡主控 Master<br/>面板 · 分享账号鉴权 · 三网路由决策"]
+    Master["NEP Share 主控 Master<br/>面板 · 分享账号鉴权 · 三网路由决策"]
     Edge["轻量从机 Agent (VPS / NAT)<br/>仅 ~20MB 内存 · 零数据库"]
     Emby["上游 Emby 源站"]
     Danmaku["上游弹幕 API<br/>(可限特定节点 IP)"]
@@ -137,7 +137,7 @@ docker compose logs yundu
 ### 方式二：Linux 一键安装脚本（裸机 systemd）
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/SonthyR/EMBY/master/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/MechanicF/nep-share/master/install.sh)
 ```
 
 ---
@@ -147,7 +147,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/SonthyR/EMBY/master/install.
 在主控面板进入 **节点 → 添加从机**，填写**节点名称**与**对外端口**（NAT 机填外网映射端口，并按需指定监听端口），点击创建后直接复制面板生成的一键安装命令到目标服务器执行：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/SonthyR/EMBY/master/install.sh) agent \
+bash <(curl -fsSL https://raw.githubusercontent.com/MechanicF/nep-share/master/install.sh) agent \
   --master https://你的主机面板域名 \
   --id 1 \
   --token 节点密钥 \
@@ -157,7 +157,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/SonthyR/EMBY/master/install.
 彻底卸载从机（兼容 Debian / Ubuntu / CentOS 与 Alpine `ash`，不影响主机）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/SonthyR/EMBY/master/uninstall-agent.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MechanicF/nep-share/master/uninstall-agent.sh | sh
 ```
 
 ---
@@ -180,8 +180,8 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -o yundu ./cmd/yundu
 
 ## 版本与开源致谢
 
-- 最新发布：`v1.9.2` · [完整更新记录](CHANGELOG.md) · [Releases](https://github.com/SonthyR/EMBY/releases/tag/v1.9.2)
+- 最新发布：`v1.9.2` · [完整更新记录](CHANGELOG.md) · [Releases](https://github.com/MechanicF/nep-share/releases)
 - **开源协议**：[MIT License](LICENSE)
-- **致谢上游**：云渡基于 [snnabb/Meridian](https://github.com/snnabb/Meridian) `v1.14.2`（MIT）二次开发，完整保留原作者版权声明；上游原始说明见 [docs/MERIDIAN-README.md](docs/MERIDIAN-README.md)。
+- **致谢上游**：NEP Share 基于 [SonthyR/EMBY](https://github.com/SonthyR/EMBY)（Yundu）二次开发，Yundu 基于 [snnabb/Meridian](https://github.com/snnabb/Meridian) `v1.14.2`（MIT）二次开发，完整保留原作者版权声明；上游原始说明见 [docs/MERIDIAN-README.md](docs/MERIDIAN-README.md)。
 - **社区交流**：欢迎在 [LINUX DO](https://linux.do) 社区交流使用体验与优化建议。
 - **定位说明**：本项目面向个人多线路 Emby 体验优化与亲友小范围分享，请遵守所在地区法律法规及上游媒体服务器的使用条款。

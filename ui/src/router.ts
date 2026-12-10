@@ -29,7 +29,7 @@ export const router = createRouter({
 
 router.afterEach(to => {
   const title = (to.meta as unknown as NavMeta).title
-  document.title = title ? `${title} · 云渡` : '云渡'
+  document.title = title ? `${title} · NEP Share` : 'NEP Share'
 })
 
 export const navRoutes = routes.filter(route => (route.meta as unknown as NavMeta | undefined)?.nav)

@@ -75,7 +75,7 @@ function go(path: string) {
       <div class="topbar-inner">
         <RouterLink to="/dashboard" class="brand">
           <span class="brand-mark"><img :src="logo" alt="" /></span>
-          <span class="brand-name">云渡</span>
+          <span class="brand-name">NEP Share</span>
           <span class="brand-ver mono">{{ session.appVersion }}</span>
         </RouterLink>
 

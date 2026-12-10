@@ -194,6 +194,7 @@ export interface MyAccountServer {
   active: boolean
   direct_stream?: boolean
   addresses: string[]
+  route_address?: string
 }
 
 export interface MyAccount extends ShareUser {

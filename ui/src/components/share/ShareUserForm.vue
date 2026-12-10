@@ -49,7 +49,7 @@ const previewOrigin = computed(() => {
   }
   return typeof window !== 'undefined' ? window.location.origin : ''
 })
-const routePreview = computed(() => (cleanRouteSegment.value && previewOrigin.value ? `${previewOrigin.value}/${cleanRouteSegment.value}` : ''))
+const routePreview = computed(() => (cleanRouteSegment.value && previewOrigin.value ? `${previewOrigin.value}/${cleanRouteSegment.value}/emby` : ''))
 
 const orderedSites = computed(() => {
   const byId = new Map(props.sites.map(site => [site.id, site]))

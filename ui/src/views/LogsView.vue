@@ -105,7 +105,7 @@ async function copy(value: string) {
 
 <template>
   <div>
-    <PageHeader title="日志" description="经过云渡的每一个请求。点击一行查看详情。">
+    <PageHeader title="日志" description="经过NEP Share的每一个请求。点击一行查看详情。">
       <UiMenu :items="[{ key: 'clear', label: '清空日志', danger: true }, { key: 'cache', label: '清空静态资源缓存' }]" label="日志操作" @select="onMenu">
         <UiButton icon aria-label="更多操作"><MoreHorizontal /></UiButton>
       </UiMenu>

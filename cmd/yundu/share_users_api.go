@@ -473,6 +473,11 @@ func (a *App) shareUserView(item *storedShareUser, includeSecrets bool, origin s
 	}
 	if view.RoutePrefix != "" && origin != "" {
 		view.RouteURL = strings.TrimRight(origin, "/") + view.RoutePrefix
+		// NEP Share: the fixed client address is shown/copied as a complete
+		// Emby server address, so include the /emby path segment.
+		if !strings.HasSuffix(view.RouteURL, "/emby") {
+			view.RouteURL += "/emby"
+		}
 	}
 	activeSiteID := int64(0)
 	if a.pm != nil && a.pm.shares != nil {

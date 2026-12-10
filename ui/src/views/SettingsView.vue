@@ -151,7 +151,7 @@ async function doRestore() {
 
 <template>
   <div>
-    <PageHeader title="设置" :description="version ? `云渡 ${version}` : ''" />
+    <PageHeader title="设置" :description="version ? `NEP Share ${version}` : ''" />
     <div class="layout">
       <nav class="side">
         <button v-for="s in SECTIONS" :key="s.key" type="button" :class="{ on: section === s.key }" @click="section = s.key">{{ s.label }}</button>
@@ -194,7 +194,7 @@ async function doRestore() {
             <UiSwitch
               v-model="settings.in_player_profile_enabled"
               label="在「我的媒体」第 1 位显示「我的」个人信息卡片"
-              description="对所有云渡分享账号生效；首页展示到期或流量智能摘要，点进可查看账号有效期、流量与限速、设备与播放路数、当前出口线路及自助管理页提示。"
+              description="对所有NEP Share分享账号生效；首页展示到期或流量智能摘要，点进可查看账号有效期、流量与限速、设备与播放路数、当前出口线路及自助管理页提示。"
             />
             <UiField label="站长公告（选填）" for="st-profile-notice" help="展示在个人信息卡片第 5 张卡内，最多 500 字；留空则保留为「自助管理页」提示卡。">
               <textarea

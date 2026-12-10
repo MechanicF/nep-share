@@ -1951,6 +1951,25 @@ func edgeNodeUninstallCommand() string {
 	return fmt.Sprintf("curl -fsSL %s | sh", edgeUninstallScriptRawBase)
 }
 
+// baseVersion returns the version without any "-suffix" (e.g. "v1.9.2-nep.9" -> "v1.9.2").
+// Agent binaries ship the upstream base version while the panel carries a "-nep.N"
+// suffix, so upgrade checks must compare base versions to avoid flagging every
+// node as needing an upgrade after a panel-only release.
+func baseVersion(v string) string {
+	if i := strings.IndexByte(v, '-'); i >= 0 {
+		return v[:i]
+	}
+	return v
+}
+
+// edgeUpgradeAvailable reports whether an online edge node should be flagged as
+// needing an upgrade. Only the base version is compared: a node on the upstream
+// base (e.g. v1.9.2) is not flagged when the panel is v1.9.2-nep.9, while a real
+// base-version difference (e.g. v1.9.2 vs v1.9.3) still flags an upgrade.
+func edgeUpgradeAvailable(online bool, agentVersion, masterVersion string) bool {
+	return online && agentVersion != "" && baseVersion(agentVersion) != baseVersion(masterVersion)
+}
+
 func (a *App) buildEdgeNodeView(id int64, origin string, includeCommand bool) (EdgeNode, bool) {
 	if a.pm == nil || a.pm.edges == nil {
 		return EdgeNode{}, false
@@ -1983,24 +2002,24 @@ func (a *App) buildEdgeNodeView(id int64, origin string, includeCommand bool) (E
 		Enabled:            state.enabled,
 		AutoCircuitBreaker: &autoCircuitBreaker,
 		ProbeMode:          probeMode,
-		TrafficQuota:      state.quota,
-		TrafficUsed:       state.totalUsed(),
-		ResetDay:          state.resetDay,
-		MaxBalanceStreams: normalizeMaxBalanceStreams(state.maxBalanceStreams),
-		Note:              state.note,
-		AgentVersion:     state.agentVersion,
-		MasterVersion:    appVersion,
-		UpgradeAvailable: online && state.agentVersion != "" && state.agentVersion != appVersion,
-		UpgradeTarget:    state.upgradeTarget,
-		UpgradeStatus:    state.upgradeStatus,
-		Online:           online,
-		TLSActive:        state.tlsActive,
-		ActiveStreams:    state.activeStreams,
-		CurrentBps:       state.currentBps,
-		MemoryBytes:      state.memoryBytes,
-		UptimeSec:        state.uptimeSec,
-		PublicURL:        state.publicURL(),
-		Status:           state.statusAt(now),
+		TrafficQuota:       state.quota,
+		TrafficUsed:        state.totalUsed(),
+		ResetDay:           state.resetDay,
+		MaxBalanceStreams:  normalizeMaxBalanceStreams(state.maxBalanceStreams),
+		Note:               state.note,
+		AgentVersion:       state.agentVersion,
+		MasterVersion:      appVersion,
+		UpgradeAvailable:   edgeUpgradeAvailable(online, state.agentVersion, appVersion),
+		UpgradeTarget:      state.upgradeTarget,
+		UpgradeStatus:      state.upgradeStatus,
+		Online:             online,
+		TLSActive:          state.tlsActive,
+		ActiveStreams:      state.activeStreams,
+		CurrentBps:         state.currentBps,
+		MemoryBytes:        state.memoryBytes,
+		UptimeSec:          state.uptimeSec,
+		PublicURL:          state.publicURL(),
+		Status:             state.statusAt(now),
 	}
 	var rawLatencies map[int64]int
 	if len(state.upstreamLatencies) > 0 {
