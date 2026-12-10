@@ -758,6 +758,9 @@ func (rt *shareUserRuntime) commitEdgeFullHandoff(tokenHash string, prior shareS
 		act.lastNodeName = nodeName
 		act.lastNodeID = max(0, nodeID)
 		act.hasNode = true
+		if strings.TrimSpace(nodeName) != "" {
+			act.lastNodeAt = time.Now()
+		}
 	}
 	rt.mu.Unlock()
 	return 0, ""

@@ -654,7 +654,7 @@ func TestEdgeFullSeamlessHandoffAllDirectionsAndGuards(t *testing.T) {
 			t.Fatalf("old source did not receive stop: %d", stop.StatusCode)
 		}
 		// The old edge can still report bytes already sent in the last Range.
-		pm.shares.recordExternalTraffic(bob.ID, shareTokenHash(token), 0, true, edgeCMID, "移动从机", time.Now())
+		pm.shares.recordExternalTraffic(bob.ID, shareTokenHash(token), 0, true, edgeCMID, "移动从机", time.Now(), "test-handoff")
 		status, node, _ = callItems("2.2.2.2", token)
 		if status != http.StatusOK || node != "edge-cm" {
 			t.Fatalf("a Range still running on B must defer the handoff: %d %s", status, node)

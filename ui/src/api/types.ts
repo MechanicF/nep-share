@@ -85,6 +85,7 @@ export interface LiveShareSession {
   draining?: boolean
   created_at?: string
   last_seen_at: string
+  last_playback_at?: string
 }
 
 export interface ShareSelfEdgeIPAlert {

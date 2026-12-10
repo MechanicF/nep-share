@@ -634,6 +634,7 @@ func (rt *shareUserRuntime) commitPersonalRouteSiteHandoff(ctx context.Context, 
 			act.hasNode = false
 			act.lastNodeID = 0
 			act.lastNodeName = ""
+			act.lastNodeAt = time.Time{}
 		}
 		delete(rt.dirtyClientIP, tokenHash)
 		rt.lastSeen[tokenHash] = now

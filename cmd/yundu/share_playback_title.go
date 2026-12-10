@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -138,28 +139,81 @@ func readPlaybackTitleReport(r *http.Request) (playbackTitleReport, bool) {
 		IsPaused      *bool  `json:"IsPaused"`
 		EventName     string `json:"EventName"`
 	}
-	if !complete || json.Unmarshal(payload, &body) != nil {
-		return report, report.stop
+	bodyOK := complete && json.Unmarshal(payload, &body) == nil
+	if bodyOK {
+		if validPlaybackTitlePathID(body.ItemID) {
+			report.identity.itemID = body.ItemID
+		}
+		if len(body.PlaySessionID) <= progressMaxKeyComponentBytes {
+			report.identity.playID = body.PlaySessionID
+		}
+		if body.PositionTicks != nil && *body.PositionTicks >= 0 {
+			seconds := *body.PositionTicks / embyTicksPerSecond
+			report.positionSeconds = &seconds
+		}
+		report.paused = body.IsPaused
+		if report.paused == nil {
+			switch strings.ToLower(body.EventName) {
+			case "pause", "unpause":
+				paused := strings.EqualFold(body.EventName, "pause")
+				report.paused = &paused
+			}
+		}
 	}
-	if validPlaybackTitlePathID(body.ItemID) {
-		report.identity.itemID = body.ItemID
+	// Some Emby clients send the same fields as URL query parameters
+	// (ItemId/PlaySessionId/PositionTicks/IsPaused) with an empty body.
+	// A query-only progress report used to be dropped entirely, which
+	// froze the dashboard position at 00:00 and never refreshed the
+	// title. Query values only fill fields the body left empty.
+	fillPlaybackTitleReportFromQuery(&report, r)
+	if !bodyOK && report.identity.itemID == "" && report.identity.playID == "" && report.positionSeconds == nil && report.paused == nil && !report.stop {
+		return report, false
 	}
-	if len(body.PlaySessionID) <= progressMaxKeyComponentBytes {
-		report.identity.playID = body.PlaySessionID
+	return report, true
+}
+
+// fillPlaybackTitleReportFromQuery fills report fields missing from the
+// JSON body with the equivalent URL query parameters.
+func fillPlaybackTitleReportFromQuery(report *playbackTitleReport, r *http.Request) {
+	if report == nil || r == nil || r.URL == nil {
+		return
 	}
-	if body.PositionTicks != nil && *body.PositionTicks >= 0 {
-		seconds := *body.PositionTicks / embyTicksPerSecond
-		report.positionSeconds = &seconds
+	q := r.URL.Query()
+	if report.identity.itemID == "" {
+		if id := q.Get("ItemId"); validPlaybackTitlePathID(id) {
+			report.identity.itemID = id
+		}
 	}
-	report.paused = body.IsPaused
+	if report.identity.playID == "" {
+		if id := q.Get("PlaySessionId"); len(id) <= progressMaxKeyComponentBytes {
+			report.identity.playID = id
+		}
+	}
+	if report.positionSeconds == nil {
+		if raw := strings.TrimSpace(q.Get("PositionTicks")); raw != "" {
+			if ticks, err := strconv.ParseInt(raw, 10, 64); err == nil && ticks >= 0 {
+				seconds := ticks / embyTicksPerSecond
+				report.positionSeconds = &seconds
+			}
+		}
+	}
 	if report.paused == nil {
-		switch strings.ToLower(body.EventName) {
-		case "pause", "unpause":
-			paused := strings.EqualFold(body.EventName, "pause")
+		if raw := strings.TrimSpace(q.Get("IsPaused")); raw != "" {
+			if paused, err := strconv.ParseBool(raw); err == nil {
+				report.paused = &paused
+			}
+		}
+	}
+	if report.paused == nil {
+		switch strings.ToLower(q.Get("EventName")) {
+		case "pause":
+			paused := true
+			report.paused = &paused
+		case "unpause":
+			paused := false
 			report.paused = &paused
 		}
 	}
-	return report, true
 }
 
 func validPlaybackTitlePathID(id string) bool {
@@ -223,9 +277,16 @@ func (rt *shareUserRuntime) trackPlaybackTitle(ctx context.Context, inst *ProxyI
 	}
 	if report.identity.itemID == "" && !report.stop {
 		current := act.mediaTitle.current
-		if current != nil && at.Sub(act.mediaTitle.updatedAt) <= sharePlayingIdleTimeout &&
-			(report.identity.playID == "" || report.identity.playID == current.identity.playID) {
+		if current != nil && at.Sub(act.mediaTitle.updatedAt) <= sharePlayingIdleTimeout {
+			// A position/pause heartbeat without an item ID still belongs
+			// to this session's current title: clients may rotate
+			// PlaySessionId (or omit it) without sending a new Playing
+			// start. Dropping the report here froze the dashboard
+			// position at 00:00.
 			report.identity.itemID = current.identity.itemID
+			report.identity.playID = current.identity.playID
+		} else if report.positionSeconds != nil {
+			logShareLiveDebugf("playback title: dropped position-only report token=%s position=%ds (no current title)", shortShareTokenHash(tokenHash), *report.positionSeconds)
 		}
 	}
 	if (report.identity.itemID != "" || report.stop) && !act.mediaTitle.apply(report, at) {

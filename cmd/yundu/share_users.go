@@ -192,7 +192,31 @@ var (
 	sharePlayingIdleTimeout     = 90 * time.Second
 	sharePausedConcurrencyGrace = 150 * time.Second
 	shareDrainSweepInterval     = 5 * time.Second
+	// shareLiveNodeNameMaxAge bounds how long a recorded playback node
+	// may be shown as the current node. Node observations are
+	// last-write-wins with no timestamp and no persistence, so an
+	// observation older than this is hidden instead of shown stale.
+	shareLiveNodeNameMaxAge = 5 * time.Minute
 )
+
+// shareLiveDebugEnabled gates live-session diagnostic logs (node
+// attribution + playback-title tracing). Off by default; enable with
+// SHARE_LIVE_DEBUG=1. Logs carry only a token-hash prefix, never a
+// full token or any credential.
+var shareLiveDebugEnabled = envBool("SHARE_LIVE_DEBUG")
+
+func logShareLiveDebugf(format string, args ...any) {
+	if shareLiveDebugEnabled {
+		log.Printf("[live-debug] "+format, args...)
+	}
+}
+
+func shortShareTokenHash(tokenHash string) string {
+	if len(tokenHash) > 8 {
+		return tokenHash[:8]
+	}
+	return tokenHash
+}
 
 type shareSessionActivity struct {
 	activeStreams  int
@@ -202,6 +226,7 @@ type shareSessionActivity struct {
 	lastNodeID     int64
 	hasNode        bool
 	lastNodeName   string
+	lastNodeAt     time.Time
 	draining       bool
 	drainingSince  time.Time
 	mediaTitle     sharePlaybackTitleState
@@ -228,6 +253,19 @@ func (a *shareSessionActivity) isWatching(now time.Time) bool {
 		return true
 	}
 	return false
+}
+
+// freshNodeName returns the node this session was last observed playing
+// on, and whether that observation is still fresh enough to display.
+// Display-time recomputation (selectNodeForSessionDispatch) cannot fix a
+// stale name: it honours session stickiness, i.e. it reads back the same
+// recorded node while the session is watching. Expiry is the honest fix:
+// a node nobody has confirmed recently is shown as unknown, not guessed.
+func (a *shareSessionActivity) freshNodeName(now time.Time) (string, bool) {
+	if a == nil || a.lastNodeName == "" || a.lastNodeAt.IsZero() || now.Sub(a.lastNodeAt) > shareLiveNodeNameMaxAge {
+		return "", false
+	}
+	return a.lastNodeName, true
 }
 
 // isConsumingConcurrencySlot reports whether this session should count toward
@@ -1202,6 +1240,7 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 		act.lastPlaybackAt = now
 		if site.MainVideoStreamMode == mainVideoStreamModeDirect {
 			act.lastNodeName = directStreamNodeLabel
+			act.lastNodeAt = now
 		}
 	}
 	if isStart || isMedia {
@@ -1222,8 +1261,10 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 		act.lastPlaybackAt = now
 		if site.MainVideoStreamMode == mainVideoStreamModeDirect {
 			act.lastNodeName = directStreamNodeLabel
+			act.lastNodeAt = now
 		} else if act.lastNodeName == "" {
 			act.lastNodeName = masterName
+			act.lastNodeAt = now
 		}
 	}
 	rt.mu.Unlock()
@@ -1259,6 +1300,8 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 					act.lastPlaybackAt = time.Time{}
 					act.hasNode = false
 					act.lastNodeID = 0
+					act.lastNodeName = ""
+					act.lastNodeAt = time.Time{}
 				}
 				if act.draining {
 					var canSeamless bool
@@ -1449,8 +1492,10 @@ func (rt *shareUserRuntime) markEdgePlayback(tokenHash string, nodeID int64, nod
 	act.hasNode = true
 	if strings.TrimSpace(nodeName) != "" {
 		act.lastNodeName = strings.TrimSpace(nodeName)
+		act.lastNodeAt = now
 	}
 	rt.mu.Unlock()
+	logShareLiveDebugf("markEdgePlayback: token=%s node=%d(%s)", shortShareTokenHash(tokenHash), nodeID, strings.TrimSpace(nodeName))
 }
 
 func (rt *shareUserRuntime) markMasterPlayback(tokenHash, masterName string) {
@@ -1470,6 +1515,7 @@ func (rt *shareUserRuntime) markMasterPlayback(tokenHash, masterName string) {
 	act.hasNode = true
 	if strings.TrimSpace(masterName) != "" {
 		act.lastNodeName = strings.TrimSpace(masterName)
+		act.lastNodeAt = now
 	}
 	rt.mu.Unlock()
 }
@@ -2517,6 +2563,7 @@ type shareStoredSession struct {
 	orderAttempt       edgeOrderAttempt
 	egressNodeID       int64
 	lastSeen           time.Time
+	nodeNameStale      bool
 	SiteID       int64  `json:"site_id"`
 	SiteName     string `json:"site_name"`
 	DeviceID     string `json:"-"`
@@ -2551,6 +2598,16 @@ type liveShareSessionView struct {
 	CurrentBytesPerSec        int64  `json:"current_bytes_per_sec,omitempty"`
 	Draining     bool   `json:"draining,omitempty"`
 	LastSeenAt   string `json:"last_seen_at"`
+	// LastPlaybackAt is the session's last observed playback time
+	// (memory only, same "2006-01-02 15:04:05" UTC rendering as
+	// LastSeenAt). The dashboard shows it instead of last_seen_at for
+	// playing rows: last_seen_at only moves on token-bearing
+	// intercepted requests, throttled to once a minute, while video
+	// segments/progress can flow for much longer without touching it.
+	LastPlaybackAt string `json:"last_playback_at,omitempty"`
+	// nodeNameStale marks a row whose recorded node observation
+	// expired; never serialized, only gates the stored-egress fallback.
+	nodeNameStale bool
 }
 
 func (rt *shareUserRuntime) lookupSessionRegion(clientIP string) string {
@@ -2604,12 +2661,17 @@ func (rt *shareUserRuntime) listSessions(userID int64) ([]shareStoredSession, er
 			result[i].Playing = act.isWatching(now)
 			if streamModes[i] == mainVideoStreamModeDirect && result[i].Playing {
 				result[i].NodeName = directStreamNodeLabel
-			} else if act.lastNodeName != "" {
-				if act.lastNodeName == defaultMasterNodeName {
+			} else if nodeName, fresh := act.freshNodeName(now); fresh {
+				if nodeName == defaultMasterNodeName {
 					result[i].NodeName = masterName
 				} else {
-					result[i].NodeName = act.lastNodeName
+					result[i].NodeName = nodeName
 				}
+			} else if act.lastNodeName != "" {
+				// Recorded node expired: never present it as the current
+				// node for a playing session. Idle rows keep the
+				// stored-egress fallback below.
+				result[i].nodeNameStale = true
 			} else if result[i].Playing {
 				result[i].NodeName = masterName
 			}
@@ -2621,7 +2683,7 @@ func (rt *shareUserRuntime) listSessions(userID int64) ([]shareStoredSession, er
 	rt.mu.RUnlock()
 	for i := range result {
 		result[i].ClientRegion = rt.lookupSessionRegion(result[i].ClientIP)
-		if result[i].NodeName == "" {
+		if result[i].NodeName == "" && !(result[i].Playing && result[i].nodeNameStale) {
 			if streamModes[i] == mainVideoStreamModeDirect {
 				result[i].NodeName = directStreamNodeLabel
 			} else if result[i].egressNodeID > 0 && rt.pm != nil && rt.pm.edges != nil {
@@ -2710,6 +2772,9 @@ func (rt *shareUserRuntime) listAllLiveSessions() ([]liveShareSessionView, error
 		if act := rt.activity[result[i].SessionID]; act != nil {
 			result[i].Draining = act.draining
 			result[i].Playing = act.isWatching(now)
+			if !act.lastPlaybackAt.IsZero() {
+				result[i].LastPlaybackAt = act.lastPlaybackAt.UTC().Format("2006-01-02 15:04:05")
+			}
 			if current := act.mediaTitle.current; result[i].Playing && current != nil && now.Sub(act.mediaTitle.updatedAt) < sharePlayingIdleTimeout {
 				result[i].NowPlayingTitle = current.metadata.title
 				result[i].NowPlayingPositionSeconds = current.positionSeconds
@@ -2718,12 +2783,17 @@ func (rt *shareUserRuntime) listAllLiveSessions() ([]liveShareSessionView, error
 			}
 			if streamModes[i] == mainVideoStreamModeDirect && result[i].Playing {
 				result[i].NodeName = directStreamNodeLabel
-			} else if act.lastNodeName != "" {
-				if act.lastNodeName == defaultMasterNodeName {
+			} else if nodeName, fresh := act.freshNodeName(now); fresh {
+				if nodeName == defaultMasterNodeName {
 					result[i].NodeName = masterName
 				} else {
-					result[i].NodeName = act.lastNodeName
+					result[i].NodeName = nodeName
 				}
+			} else if act.lastNodeName != "" {
+				// Recorded node expired: never present it as the current
+				// node for a playing session. Idle rows keep the
+				// stored-egress fallback below.
+				result[i].nodeNameStale = true
 			} else if result[i].Playing {
 				result[i].NodeName = masterName
 			}
@@ -2735,7 +2805,7 @@ func (rt *shareUserRuntime) listAllLiveSessions() ([]liveShareSessionView, error
 	rt.mu.RUnlock()
 	for i := range result {
 		result[i].ClientRegion = rt.lookupSessionRegion(result[i].ClientIP)
-		if result[i].NodeName == "" {
+		if result[i].NodeName == "" && !(result[i].Playing && result[i].nodeNameStale) {
 			if streamModes[i] == mainVideoStreamModeDirect {
 				result[i].NodeName = directStreamNodeLabel
 			} else if egressNodes[i] > 0 && rt.pm != nil && rt.pm.edges != nil {

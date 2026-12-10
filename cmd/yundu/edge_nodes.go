@@ -3363,7 +3363,7 @@ func (a *App) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 			}
 			// Credit share user traffic and refresh draining playback timestamp.
 			if a.pm.shares != nil && report.ShareUserID > 0 {
-				a.pm.shares.recordExternalTraffic(report.ShareUserID, report.TokenHash, billed, report.Playing, node.id, nodeName, now)
+				a.pm.shares.recordExternalTraffic(report.ShareUserID, report.TokenHash, billed, report.Playing, node.id, nodeName, now, "traffic-direct")
 				if report.TokenHash != "" && (report.Playing || report.BytesOut > 0) {
 					sessionBytesOut[report.TokenHash] += report.BytesOut
 				}
@@ -3569,7 +3569,7 @@ func (a *App) applyIdempotentEdgeTrafficBatch(
 		if a.pm != nil && a.pm.shares != nil {
 			for _, report := range reports {
 				if report.ShareUserID > 0 && report.Playing {
-					a.pm.shares.recordExternalTraffic(report.ShareUserID, report.TokenHash, 0, true, nodeID, nodeName, now)
+					a.pm.shares.recordExternalTraffic(report.ShareUserID, report.TokenHash, 0, true, nodeID, nodeName, now, "traffic-batch-seen")
 				}
 			}
 		}
@@ -3629,7 +3629,7 @@ func (a *App) applyIdempotentEdgeTrafficBatch(
 		if a.pm != nil && a.pm.shares != nil {
 			for _, report := range reports {
 				if report.ShareUserID > 0 && report.Playing {
-					a.pm.shares.recordExternalTraffic(report.ShareUserID, report.TokenHash, 0, true, nodeID, nodeName, now)
+					a.pm.shares.recordExternalTraffic(report.ShareUserID, report.TokenHash, 0, true, nodeID, nodeName, now, "traffic-batch-sqlite-seen")
 				}
 			}
 		}
@@ -3700,7 +3700,7 @@ func (a *App) applyIdempotentEdgeTrafficBatch(
 			sessionBytesOut := make(map[string]int64)
 			for _, report := range reports {
 				if report.ShareUserID > 0 && report.Playing {
-					a.pm.shares.recordExternalTraffic(report.ShareUserID, report.TokenHash, 0, true, nodeID, nodeName, now)
+					a.pm.shares.recordExternalTraffic(report.ShareUserID, report.TokenHash, 0, true, nodeID, nodeName, now, "traffic-batch-committed")
 				}
 				if report.ShareUserID > 0 && report.TokenHash != "" && report.BytesOut >= 0 && (report.Playing || report.BytesOut > 0) {
 					sessionBytesOut[report.TokenHash] += report.BytesOut
@@ -3796,10 +3796,11 @@ func (pm *ProxyManager) recordExternalSiteTraffic(siteID, bytesIn, bytesOut, req
 
 // recordExternalTraffic credits bytes reported by an edge node to a share user
 // and keeps active-playback tracking fresh for graceful site switching.
-func (rt *shareUserRuntime) recordExternalTraffic(userID int64, tokenHash string, billed int64, playing bool, nodeID int64, nodeName string, now time.Time) {
+func (rt *shareUserRuntime) recordExternalTraffic(userID int64, tokenHash string, billed int64, playing bool, nodeID int64, nodeName string, now time.Time, source string) {
 	if rt == nil {
 		return
 	}
+	logShareLiveDebugf("recordExternalTraffic: token=%s billed=%d playing=%t node=%d(%s) source=%s", shortShareTokenHash(tokenHash), billed, playing, nodeID, strings.TrimSpace(nodeName), source)
 	rt.mu.Lock()
 	if state := rt.users[userID]; state != nil && billed > 0 {
 		state.pending.Add(billed)
@@ -3808,6 +3809,8 @@ func (rt *shareUserRuntime) recordExternalTraffic(userID int64, tokenHash string
 		act := rt.activity[tokenHash]
 		if entry, exists := rt.sessions[tokenHash]; exists && entry.egressNodeID != 0 &&
 			(entry.balanceOrderRevision != 0 && entry.egressNodeID != nodeID || act != nil && act.edgeFullStopped) {
+			stopped := act != nil && act.edgeFullStopped
+			logShareLiveDebugf("recordExternalTraffic dropped: token=%s node=%d(%s) source=%s stored_egress_node=%d balance_rev=%d edge_full_stopped=%t", shortShareTokenHash(tokenHash), nodeID, strings.TrimSpace(nodeName), source, entry.egressNodeID, entry.balanceOrderRevision, stopped)
 			rt.mu.Unlock()
 			return
 		}
@@ -3822,6 +3825,7 @@ func (rt *shareUserRuntime) recordExternalTraffic(userID int64, tokenHash string
 		}
 		if strings.TrimSpace(nodeName) != "" {
 			act.lastNodeName = strings.TrimSpace(nodeName)
+			act.lastNodeAt = now
 		}
 	}
 	rt.mu.Unlock()

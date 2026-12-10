@@ -256,7 +256,7 @@ const maxRequests = computed(() => Math.max(1, ...(insights.value?.hourly_reques
                 </div>
               </div>
               <div class="live-right">
-                <span class="faint live-time">{{ relativeTime(s.last_seen_at) }}</span>
+                <span class="faint live-time">{{ relativeTime(s.playing && s.last_playback_at ? s.last_playback_at : s.last_seen_at) }}</span>
                 <button
                   type="button"
                   class="kick-btn"
