@@ -624,7 +624,13 @@ func TestV192ShareLoginOversizedAbortsUpstreamImmediatelyAndTimeoutReturns504(t 
 	if rec1.Code != http.StatusBadGateway {
 		t.Fatalf("oversized streaming login status=%d body=%s, want 502", rec1.Code, rec1.Body.String())
 	}
-	if sent := bytesSent.Load(); sent >= 8*1024*1024 {
+	// The production limit is 1 MiB (shareLoginResponseLimit); the bound here is
+	// deliberately loose. The fake upstream pumps 64 KiB chunks while the
+	// -race-instrumented handler processes the abort, so bytes-in-flight on a
+	// slow runner can reach ~15 MiB (observed on the CI-fix VM) even though the
+	// handler aborts at 1 MiB. 16 MiB still proves the abort lands well before
+	// the 32 MiB stream is drained.
+	if sent := bytesSent.Load(); sent >= 16*1024*1024 {
 		t.Fatalf("upstream was not aborted early on oversized login: sent %d bytes", sent)
 	}
 
