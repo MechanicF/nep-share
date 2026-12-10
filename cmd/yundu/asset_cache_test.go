@@ -483,3 +483,133 @@ func TestPrepareAssetCacheResponseDiscardsPartialBody(t *testing.T) {
 		t.Fatalf("partial body file left on disk, stat err=%v", err)
 	}
 }
+
+// assertAssetCacheIndexMatchesDisk checks the in-memory index agrees with
+// the files on disk: every indexed entry's files exist with the recorded
+// size, the per-site totals equal the sum of the entries, and every meta
+// file on disk is indexed (no orphaned files left by a race between a
+// write and an eviction/clear).
+func assertAssetCacheIndexMatchesDisk(t *testing.T, cache *assetCache, dir string) {
+	t.Helper()
+	cache.mu.RLock()
+	defer cache.mu.RUnlock()
+	seen := make(map[string]bool)
+	for siteID, idx := range cache.index {
+		if !idx.built {
+			continue
+		}
+		var total int64
+		for metaName, entry := range idx.entries {
+			seen[metaName] = true
+			total += entry.size
+			metaBytes, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(metaName)))
+			if err != nil {
+				t.Fatalf("indexed entry %s has no meta file: %v", metaName, err)
+			}
+			var meta assetCacheMeta
+			if err := json.Unmarshal(metaBytes, &meta); err != nil || meta.Size != entry.size {
+				t.Fatalf("indexed entry %s size mismatch: index=%d meta=%+v err=%v", metaName, entry.size, meta, err)
+			}
+			bodyName := strings.TrimSuffix(metaName, ".json") + ".body"
+			body, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(bodyName)))
+			if err != nil {
+				t.Fatalf("indexed entry %s has no body file: %v", metaName, err)
+			}
+			if int64(len(body)) != entry.size {
+				t.Fatalf("indexed entry %s body size %d != index %d", metaName, len(body), entry.size)
+			}
+		}
+		if total != idx.total {
+			t.Fatalf("site %d index total %d != sum of entries %d", siteID, idx.total, total)
+		}
+	}
+	if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return nil
+		}
+		if !seen[filepath.ToSlash(rel)] {
+			t.Errorf("meta file %s on disk but not in index", filepath.ToSlash(rel))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk cache dir: %v", err)
+	}
+}
+
+func TestAssetCacheEvictAndWriteDoNotDesyncIndex(t *testing.T) {
+	dir := t.TempDir()
+	cache := newAssetCache(dir)
+	site := Site{ID: 11, AssetCacheEnabled: true, AssetCacheTTLSec: 3600, AssetCacheMaxBytes: 64, AssetCacheRules: "*/web/*"}
+	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/css"}}}
+	now := time.Now()
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				name := fmt.Sprintf("w%d-%d", w, i)
+				target, _ := url.Parse("https://media.example/web/" + name + ".css")
+				request := httptest.NewRequest(http.MethodGet, "https://proxy.example/web/"+name+".css", nil)
+				creq := cache.request(site, request, target)
+				_ = cache.write(site, creq, response, []byte("0123456789"), now)
+				_, _ = cache.read(creq, now.Add(time.Second))
+			}
+		}(w)
+	}
+	wg.Wait()
+	assertAssetCacheIndexMatchesDisk(t, cache, dir)
+}
+
+func TestAssetCacheClearSiteRacingWritesLeavesNoOrphans(t *testing.T) {
+	dir := t.TempDir()
+	cache := newAssetCache(dir)
+	site := Site{ID: 12, AssetCacheEnabled: true, AssetCacheTTLSec: 3600, AssetCacheMaxBytes: 1 << 20, AssetCacheRules: "*/web/*"}
+	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/css"}}}
+	now := time.Now()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			i := 0
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				name := fmt.Sprintf("c%d-%d", w, i)
+				i++
+				target, _ := url.Parse("https://media.example/web/" + name + ".css")
+				request := httptest.NewRequest(http.MethodGet, "https://proxy.example/web/"+name+".css", nil)
+				_ = cache.write(site, cache.request(site, request, target), response, []byte("0123456789"), now)
+			}
+		}(w)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			_ = cache.clearSite(site.ID)
+		}
+		close(stop)
+	}()
+	wg.Wait()
+	// Drain with no writers running, then one fresh write: the index
+	// must agree with disk afterwards.
+	if err := cache.clearSite(site.ID); err != nil {
+		t.Fatal(err)
+	}
+	target, _ := url.Parse("https://media.example/web/final.css")
+	request := httptest.NewRequest(http.MethodGet, "https://proxy.example/web/final.css", nil)
+	if err := cache.write(site, cache.request(site, request, target), response, []byte("final"), now); err != nil {
+		t.Fatal(err)
+	}
+	assertAssetCacheIndexMatchesDisk(t, cache, dir)
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -224,5 +225,33 @@ func TestShareUserListStatusFilter(t *testing.T) {
 	code, body := getListRaw(t, app, "?status=bogus")
 	if code != http.StatusBadRequest {
 		t.Fatalf("status=bogus: status=%d body=%s, want 400", code, body)
+	}
+}
+
+func TestShareUserListHugePageDoesNotPanic(t *testing.T) {
+	// page=math.MaxInt must not overflow (page-1)*limit into a negative
+	// start and panic on filtered[start:end].
+	params, err := parseShareUserListQuery(url.Values{"page": {"9223372036854775807"}, "limit": {"50"}})
+	if err != nil {
+		t.Fatalf("parse huge page: %v", err)
+	}
+	if start := (params.page - 1) * params.limit; start < 0 {
+		t.Fatalf("clamped page still overflows: page=%d start=%d", params.page, start)
+	}
+
+	app := newTestApp(t)
+	site, err := app.db.CreateSiteRecord(Site{Name: "HugePageSite", TargetURL: "http://127.0.0.1:9/", ListenPort: 18304, IngressMode: ingressModePath, PathPrefix: "/hugepage", Enabled: true, UAMode: "passthrough"})
+	if err != nil {
+		t.Fatalf("CreateSiteRecord: %v", err)
+	}
+	createListTestUser(t, app, site.ID, "huge-a", "")
+	resp := getListPage(t, app, "?page=9223372036854775807&limit=50")
+	if resp.Total != 1 || len(resp.Users) != 0 {
+		t.Fatalf("huge page: %+v", resp)
+	}
+	// The same request without an explicit limit (default 50) is safe too.
+	resp = getListPage(t, app, "?page=9223372036854775807")
+	if resp.Total != 1 || len(resp.Users) != 0 {
+		t.Fatalf("huge page, default limit: %+v", resp)
 	}
 }

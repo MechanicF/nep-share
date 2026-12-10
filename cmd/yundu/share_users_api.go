@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -782,6 +783,12 @@ func parseShareUserListQuery(values url.Values) (shareUserListQuery, error) {
 		}
 		params.limit = limit
 	}
+	// Clamp page so (page-1)*limit cannot overflow an int: an overflowing
+	// start wraps negative and defeats the empty-page check in
+	// listShareUsersPage, slicing filtered with a negative index.
+	if params.limit > 0 && params.page > 1 && params.page-1 > math.MaxInt/params.limit {
+		params.page = math.MaxInt/params.limit + 1
+	}
 	params.q = strings.TrimSpace(values.Get("q"))
 	if len([]rune(params.q)) > 100 {
 		params.q = string([]rune(params.q)[:100])
@@ -979,7 +986,7 @@ func (a *App) listShareUsersPage(r *http.Request, params shareUserListQuery) (*S
 		return resp, nil
 	}
 	start := (params.page - 1) * params.limit
-	if start >= len(filtered) {
+	if start < 0 || start >= len(filtered) {
 		return resp, nil
 	}
 	end := start + params.limit

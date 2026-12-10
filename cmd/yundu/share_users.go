@@ -3007,17 +3007,6 @@ func (rt *shareUserRuntime) revokeSessionSkipLogoutIfWatching(tokenHash string) 
 }
 
 func (rt *shareUserRuntime) revokeSessionWithLogoutPolicy(tokenHash string, expected *shareSessionEntry, skipLogoutIfWatching bool) error {
-	// Snapshot playback state before revocation deletes the activity
-	// record. The proxy still blocks the old token for new requests (it
-	// lands in the revoked map); only the upstream logout is skipped,
-	// and the skip is logged.
-	watching := false
-	if skipLogoutIfWatching {
-		rt.mu.RLock()
-		act := rt.activity[tokenHash]
-		watching = act != nil && act.isWatching(time.Now())
-		rt.mu.RUnlock()
-	}
 	rt.sessionStoreMu.Lock()
 	if expected != nil {
 		rt.mu.RLock()
@@ -3027,6 +3016,19 @@ func (rt *shareUserRuntime) revokeSessionWithLogoutPolicy(tokenHash string, expe
 			rt.sessionStoreMu.Unlock()
 			return nil
 		}
+	}
+	// Snapshot playback state under the store lock, immediately before
+	// revocation deletes the activity record, so the decision and the
+	// deletion are atomic with respect to other revocations. The proxy
+	// still blocks the old token for new requests (it lands in the
+	// revoked map); only the upstream logout is skipped, and the skip
+	// is logged.
+	watching := false
+	if skipLogoutIfWatching {
+		rt.mu.RLock()
+		act := rt.activity[tokenHash]
+		watching = act != nil && act.isWatching(time.Now())
+		rt.mu.RUnlock()
 	}
 	session, err := rt.revokeSessionLocked(tokenHash)
 	rt.sessionStoreMu.Unlock()

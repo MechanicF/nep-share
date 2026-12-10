@@ -96,6 +96,23 @@ func (c *assetCache) keyShard(key string) *sync.Mutex {
 	return &c.shards[h.Sum64()%uint64(len(c.shards))]
 }
 
+// lockAllShards serializes clear operations against per-key disk writes.
+// Shards are always taken in index order before mu (the same shard -> mu
+// order the write/read paths use), so this cannot deadlock with them: a
+// writer holding a shard waits for mu, which a clear does not hold yet
+// while it is still acquiring shards.
+func (c *assetCache) lockAllShards() {
+	for i := range c.shards {
+		c.shards[i].Lock()
+	}
+}
+
+func (c *assetCache) unlockAllShards() {
+	for i := range c.shards {
+		c.shards[i].Unlock()
+	}
+}
+
 // siteIDFromMetaName parses the leading "<siteID>/" segment of a relative
 // cache path such as "7/ab/<key>.json".
 func siteIDFromMetaName(metaName string) int64 {
@@ -460,6 +477,11 @@ func (c *assetCache) clear() error {
 	if c == nil {
 		return nil
 	}
+	// Hold every key shard while the tree is removed: a concurrent write
+	// that renames files in after RemoveAll would leave orphaned files
+	// the wiped index no longer tracks.
+	c.lockAllShards()
+	defer c.unlockAllShards()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	root, err := c.openRoot(false)
@@ -490,6 +512,10 @@ func (c *assetCache) clearSite(siteID int64) error {
 	if c == nil || siteID <= 0 {
 		return nil
 	}
+	// See clear: hold every key shard so no write can rename files into
+	// the site directory while it is being removed.
+	c.lockAllShards()
+	defer c.unlockAllShards()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	root, err := c.openRoot(false)
@@ -685,11 +711,19 @@ type assetCacheFile struct {
 // indexed total fits the site budget. Victims are picked from the in-memory
 // index — no directory walk and no meta reads on the write path. The
 // just-written entry (keepMeta) is never evicted by its own write.
+//
+// Each victim is evicted while holding its own key shard (shard -> mu lock
+// order, the same order the write/read paths use): the index entry is
+// removed under mu first, then the files are deleted, so a concurrent
+// write to the same key cannot interleave a rename between the two and
+// leave the disk and the index disagreeing. A victim whose shard is busy
+// is skipped — eviction is best-effort and the next write retries — so
+// enforcement never blocks on an in-flight write to another key.
 func (c *assetCache) enforceBudget(site Site, root *os.Root, keepMeta string) error {
 	idx := c.ensureIndex(site.ID)
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
 	if idx.total <= site.AssetCacheMaxBytes {
+		c.mu.RUnlock()
 		return nil
 	}
 	files := make([]assetCacheFile, 0, len(idx.entries))
@@ -701,18 +735,39 @@ func (c *assetCache) enforceBudget(site Site, root *os.Root, keepMeta string) er
 			size:     entry.size,
 		})
 	}
+	c.mu.RUnlock()
 	sort.Slice(files, func(i, j int) bool { return files[i].accessed < files[j].accessed })
 	for _, file := range files {
-		if idx.total <= site.AssetCacheMaxBytes {
-			break
-		}
 		if file.metaName == keepMeta {
 			continue
 		}
-		_ = root.Remove(file.metaName)
-		_ = root.Remove(file.bodyName)
-		delete(idx.entries, file.metaName)
-		idx.total -= file.size
+		c.mu.RLock()
+		current := c.index[site.ID]
+		over := current == idx && idx.total > site.AssetCacheMaxBytes
+		c.mu.RUnlock()
+		if !over {
+			break
+		}
+		shard := c.keyShard(file.metaName)
+		if !shard.TryLock() {
+			continue
+		}
+		removed := func() bool {
+			defer shard.Unlock()
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			entry, ok := idx.entries[file.metaName]
+			if !ok || c.index[site.ID] != idx {
+				return false
+			}
+			delete(idx.entries, file.metaName)
+			idx.total -= entry.size
+			return true
+		}()
+		if removed {
+			_ = root.Remove(file.metaName)
+			_ = root.Remove(file.bodyName)
+		}
 	}
 	return nil
 }

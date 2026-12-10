@@ -184,3 +184,36 @@ func TestPruneStaleShareSessions(t *testing.T) {
 		t.Fatalf("second prune = %d, want 0", pruned)
 	}
 }
+
+func TestSameDeviceReloginLogsOutUpstreamWhenNotWatching(t *testing.T) {
+	app := newTestApp(t)
+	fake := newFakeShareUpstream(t)
+	site, _ := startShareTestSite(t, app, fake.server.URL)
+	userID := createShareUserWithRouteForTest(t, app, site.ID, 0, "friend")
+
+	registerCleanupTestSession(t, app, userID, site.ID, "upstream-token-old", "dev-1")
+	registerCleanupTestSession(t, app, userID, site.ID, "upstream-token-other", "dev-2")
+
+	// The old session is idle: no activity record at all, so the
+	// replacement must log it out upstream (unlike the watching case).
+	registerCleanupTestSession(t, app, userID, site.ID, "upstream-token-new", "dev-1")
+	hashes := cleanupTestSessionHashes(t, app, userID)
+	if hashes[shareTokenHash("upstream-token-old")] {
+		t.Fatalf("old same-device session was not replaced")
+	}
+
+	// Logout is async: poll briefly instead of a fixed sleep.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, loggedOut := fake.snapshot()
+		for _, tok := range loggedOut {
+			if tok == "upstream-token-old" {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("idle token was not logged out upstream, loggedOut=%v", loggedOut)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
