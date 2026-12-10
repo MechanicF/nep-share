@@ -427,8 +427,11 @@ func TestV191Direct302CacheRequiresSingleUnambiguousToken(t *testing.T) {
 	}
 }
 
-// Audit Fix #4: When share login persistence fails and upstream reused an already
-// active session's token, rollback must NOT log out that active token.
+// Audit Fix #4 (P0-1 light registration, 2026-12-10): session persistence is
+// best effort. When it fails, the upstream login still succeeds (200) and no
+// upstream logout is issued at all -- so a reused already-active token is
+// never logged out, and neither is a brand-new token. (Supersedes the old
+// fail-closed 503 + rollback-logout behavior.)
 func TestV191LoginRollbackPreservesReusedActiveToken(t *testing.T) {
 	var (
 		mu           sync.Mutex
@@ -510,9 +513,10 @@ func TestV191LoginRollbackPreservesReusedActiveToken(t *testing.T) {
 	}
 	defer app.db.db.Exec(`DROP TRIGGER IF EXISTS block_session_writes_v191`)
 
-	// Re-login where upstream reuses tok-reused-active-1 -> 503, MUST NOT log out tok-reused-active-1!
-	if rec := doLogin(); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("reused-token write failure status=%d, want 503", rec.Code)
+	// Re-login where upstream reuses tok-reused-active-1: best effort, login
+	// still succeeds with 200 and MUST NOT log out tok-reused-active-1!
+	if rec := doLogin(); rec.Code != http.StatusOK {
+		t.Fatalf("reused-token write failure status=%d, want 200 (best effort)", rec.Code)
 	}
 	time.Sleep(100 * time.Millisecond)
 	mu.Lock()
@@ -525,28 +529,19 @@ func TestV191LoginRollbackPreservesReusedActiveToken(t *testing.T) {
 	nextToken = "tok-brandnew-orphan-2"
 	mu.Unlock()
 
-	// Re-login where upstream mints a brand-new token -> 503 AND MUST log out tok-brandnew-orphan-2!
-	if rec := doLogin(); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("new-token write failure status=%d, want 503", rec.Code)
+	// Re-login where upstream mints a brand-new token: best effort again, login
+	// still succeeds with 200 and no rollback logout is issued for the new
+	// token either (persist failure never logs the user out upstream).
+	if rec := doLogin(); rec.Code != http.StatusOK {
+		t.Fatalf("new-token write failure status=%d, want 200 (best effort)", rec.Code)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	foundNew := false
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		for _, tok := range loggedOutTok {
-			if tok == "tok-brandnew-orphan-2" {
-				foundNew = true
-				break
-			}
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, tok := range loggedOutTok {
+		if tok == "tok-brandnew-orphan-2" {
+			t.Fatalf("best-effort persist failure must not log out brand-new token %q", tok)
 		}
-		mu.Unlock()
-		if foundNew {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if !foundNew {
-		t.Fatalf("expected rollback to log out brand-new orphan token tok-brandnew-orphan-2")
 	}
 }
 
