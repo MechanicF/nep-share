@@ -167,48 +167,79 @@ func TestExtremeRewritesFiveThousandDASHTemplates(t *testing.T) {
 	}
 }
 
+// P0-3 (2026-12-10): Extreme MaxRedirects is 10 (was 0 = unlimited), so a
+// chain longer than the cap is rejected with hop_limit instead of being
+// followed to the end. Chains within the cap still complete. The
+// configured-authorities path has no hop cap of its own, so a 24-hop chain
+// across configured authorities still completes.
 func TestExtremeFollowsLongRedirectChains(t *testing.T) {
-	const hops = 24
+	capHops := redirectRuntimePolicy(dynamicProfileExtreme, true).limits.MaxRedirects
+	runChain := func(t *testing.T, mode string, hops int) (*http.Response, error, int) {
+		t.Helper()
+		policy := redirectRuntimePolicy(dynamicProfileExtreme, true)
+		_, state := redirectRuntimeState(t, policy.limits, dynamicIPResolverFunc(func(context.Context, string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
+		}))
+		defer state.close()
+		calls := 0
+		transport := &redirectFollowTransport{dynamicPolicy: policy, dynamicState: state,
+			followUnknownRedirects: true, configuredAuthorities: map[string]bool{"http://origin.example.com": true, "http://other.example.com": true},
+			playbackHosts: map[string]bool{"http://origin.example.com": true, "http://other.example.com": true}}
+		transport.base = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if calls > hops {
+				return redirectRuntimeResponse(req, 200, nil, io.NopCloser(strings.NewReader("video"))), nil
+			}
+			host := "origin.example.com"
+			if mode == "configured authorities" && calls%2 != 0 {
+				host = "other.example.com"
+			} else if mode == "dynamic authority" {
+				host = "cdn.example.com"
+			}
+			return redirectRuntimeResponse(req, 302, []string{fmt.Sprintf("http://%s/Videos/1/hop-%d", host, calls)}, nil), nil
+		})
+		captures := make(chan redirectRuntimeDialCapture, hops+1)
+		transport.dynamicTransportFactory = redirectRuntimeFactory(captures, func(req *http.Request) string {
+			calls++
+			if calls > hops {
+				return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nvideo"
+			}
+			return fmt.Sprintf("HTTP/1.1 302 Found\r\nLocation: http://cdn.example.com/Videos/1/hop-%d\r\nContent-Length: 0\r\n\r\n", calls)
+		})
+		resp, err := transport.RoundTrip(redirectRuntimeEligibleRequest(http.MethodGet, "http://origin.example.com/Videos/1/start"))
+		return resp, err, calls
+	}
+	assertVideo := func(t *testing.T, mode string, hops int) {
+		t.Helper()
+		resp, err, calls := runChain(t, mode, hops)
+		if err != nil {
+			t.Fatalf("%s chain (%d hops): %v", mode, hops, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || string(body) != "video" || calls != hops+1 {
+			t.Fatalf("%s chain (%d hops): status=%d body=%q err=%v calls=%d", mode, hops, resp.StatusCode, body, err, calls)
+		}
+	}
 	for _, mode := range []string{"same authority", "configured authorities", "dynamic authority"} {
 		t.Run(mode, func(t *testing.T) {
-			policy := redirectRuntimePolicy(dynamicProfileExtreme, true)
-			_, state := redirectRuntimeState(t, policy.limits, dynamicIPResolverFunc(func(context.Context, string) ([]net.IPAddr, error) {
-				return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
-			}))
-			defer state.close()
-			calls := 0
-			transport := &redirectFollowTransport{dynamicPolicy: policy, dynamicState: state,
-				followUnknownRedirects: true, configuredAuthorities: map[string]bool{"http://origin.example.com": true, "http://other.example.com": true},
-				playbackHosts: map[string]bool{"http://origin.example.com": true, "http://other.example.com": true}}
-			transport.base = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				calls++
-				if calls > hops {
-					return redirectRuntimeResponse(req, 200, nil, io.NopCloser(strings.NewReader("video"))), nil
-				}
-				host := "origin.example.com"
-				if mode == "configured authorities" && calls%2 != 0 {
-					host = "other.example.com"
-				} else if mode == "dynamic authority" {
-					host = "cdn.example.com"
-				}
-				return redirectRuntimeResponse(req, 302, []string{fmt.Sprintf("http://%s/Videos/1/hop-%d", host, calls)}, nil), nil
-			})
-			captures := make(chan redirectRuntimeDialCapture, hops+1)
-			transport.dynamicTransportFactory = redirectRuntimeFactory(captures, func(req *http.Request) string {
-				calls++
-				if calls > hops {
-					return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nvideo"
-				}
-				return fmt.Sprintf("HTTP/1.1 302 Found\r\nLocation: http://cdn.example.com/Videos/1/hop-%d\r\nContent-Length: 0\r\n\r\n", calls)
-			})
-			resp, err := transport.RoundTrip(redirectRuntimeEligibleRequest(http.MethodGet, "http://origin.example.com/Videos/1/start"))
-			if err != nil {
-				t.Fatalf("%s chain: %v", mode, err)
+			// A chain within the hop cap completes.
+			assertVideo(t, mode, capHops)
+			if mode == "configured authorities" {
+				// The configured-authorities path has no hop cap of its own.
+				assertVideo(t, mode, 24)
+				return
 			}
-			body, err := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if err != nil || resp.StatusCode != 200 || string(body) != "video" || calls != hops+1 {
-				t.Fatalf("status=%d body=%q err=%v calls=%d", resp.StatusCode, body, err, calls)
+			// A chain over the cap is rejected with hop_limit after at most
+			// cap+1 upstream calls (it must stop at the cap, not run away).
+			resp, err, calls := runChain(t, mode, 24)
+			if resp != nil {
+				_ = resp.Body.Close()
+				t.Fatalf("%s chain (24 hops): rejected chain returned a response", mode)
+			}
+			redirectRuntimeAssertError(t, err, dynamicObservationReasonHopLimit)
+			if calls != capHops+1 {
+				t.Fatalf("%s chain (24 hops): calls=%d, want %d (must stop at the hop cap)", mode, calls, capHops+1)
 			}
 		})
 	}
@@ -298,13 +329,24 @@ func TestExtremeRedirectCyclesAndHistoryBudget(t *testing.T) {
 					return redirectRuntimeResponse(req, 302, []string{target}, nil), nil
 				})}
 			resp, err := transport.RoundTrip(redirectRuntimeEligibleRequest(http.MethodGet, "http://origin.example.com/Videos/1/start"))
+			// P0-3 (2026-12-10): Extreme MaxRedirects is 10, so a unique-URL
+			// chain is cut by hop_limit long before the 1 MiB history byte
+			// budget (capacity_limit) is reached. The hop cap is what bounds
+			// the working set now; the byte budget remains as a second line of
+			// defense behind it.
 			want := dynamicObservationReasonRedirectLoop
 			if mode == "history memory" {
-				want = dynamicObservationReasonCapacityLimit
+				want = dynamicObservationReasonHopLimit
 			}
 			redirectRuntimeAssertError(t, err, want)
 			if resp != nil {
 				t.Fatal("rejected chain returned a response")
+			}
+			// Either way the chain must stop at the hop cap, not run away:
+			// at most cap follows plus the initial request.
+			capHops := redirectRuntimePolicy(dynamicProfileExtreme, true).limits.MaxRedirects
+			if calls > capHops+1 {
+				t.Fatalf("mode %s: calls=%d, want <= %d (chain must stop at the hop cap)", mode, calls, capHops+1)
 			}
 		})
 	}
