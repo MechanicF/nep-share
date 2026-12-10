@@ -43,44 +43,32 @@ function makeAccount(overrides: Partial<MyAccount> = {}): MyAccount {
   }
 }
 
-describe('v1.6.0 无感切服引导与同时播放路数限制', () => {
+describe('自助页同时播放路数限制与服务器地址', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('MyAccountView 展示同时播放额度，置顶切服后展示免重登引导卡片', async () => {
-    const initial = makeAccount()
-    const switched = makeAccount({
-      active_site_id: 20,
-      active_site_name: 'Beta 服',
+  it('MyAccountView 展示同时播放额度，不再提供固定地址与拖拽切服', async () => {
+    const initial = makeAccount({
       servers: [
-        { site_id: 20, name: 'Beta 服', enabled: true, active: true, addresses: [] },
-        { site_id: 10, name: 'Alpha 服', enabled: true, active: false, addresses: [] },
+        { site_id: 10, name: 'Alpha 服', enabled: true, active: true, addresses: [], route_address: 'https://api.1e.lol/alice/emby/alpha' },
+        { site_id: 20, name: 'Beta 服', enabled: true, active: false, addresses: [], route_address: 'https://api.1e.lol/alice/emby/beta' },
       ],
     })
     vi.spyOn(meApi, 'get').mockResolvedValue(initial)
-    vi.spyOn(meApi, 'reorderSites').mockResolvedValue({
-      ...switched,
-      revoked: 0,
-      draining: 0,
-      seamless: 1,
-    })
 
     const wrapper = mount(MyAccountView)
     await flush()
 
     expect(wrapper.text()).toContain('同时播放')
     expect(wrapper.text()).toContain('最多 2 路')
-    expect(wrapper.text()).toContain('无需重新登录')
-
-    const promoteBtn = wrapper.findAll('button').find(b => b.text().includes('设为首选'))
-    expect(promoteBtn).toBeTruthy()
-    await promoteBtn!.trigger('click')
-    await flush()
-
-    expect(wrapper.find('.switch-guide').exists()).toBe(true)
-    expect(wrapper.find('.switch-guide').text()).toContain('已将「Beta 服」设为首选')
-    expect(wrapper.find('.switch-guide').text()).toContain('下拉刷新即可看到新片库')
+    // 固定地址卡片与拖拽切服列表已删，用户只走每服的个人路由地址
+    expect(wrapper.text()).not.toContain('客户端固定地址')
+    expect(wrapper.text()).not.toContain('我的 Emby 服务器')
+    expect(wrapper.text()).not.toContain('设为首选')
+    expect(wrapper.find('.switch-guide').exists()).toBe(false)
+    expect(wrapper.text()).toContain('服务器地址')
+    expect(wrapper.text()).toContain('个人路由')
   })
 
   it('ShareUserForm 支持配置并提交 max_concurrent_streams', async () => {

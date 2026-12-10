@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { ArrowUpToLine, Copy, GripVertical, LogOut, MessageSquareText, MonitorSmartphone, Moon, RefreshCw, ShieldBan, Sun, SunMoon, Wifi, X } from '@lucide/vue'
+import { Copy, LogOut, MessageSquareText, MonitorSmartphone, Moon, ShieldBan, Sun, SunMoon, Wifi, X } from '@lucide/vue'
 import logo from '@/assets/logo.svg'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiField from '@/components/ui/UiField.vue'
-import { meApi, type MyAccount, type MyAccountServer, type ShareSession } from '@/api'
+import { meApi, type MyAccount, type ShareSession } from '@/api'
 import { logout, session } from '@/stores/session'
 import { confirm } from '@/stores/confirm'
 import { cycleTheme, themeMode } from '@/stores/theme'
@@ -17,13 +17,7 @@ const loadError = ref('')
 const pw = reactive({ open: false, current: '', next: '', busy: false, error: '' })
 const redeem = reactive({ code: '', busy: false, error: '' })
 
-const draggingId = ref<number | null>(null)
-const dragOverId = ref<number | null>(null)
-const dragOrderBefore = ref<number[]>([])
-const savingOrder = ref(false)
-const switchedNotice = ref<{ siteName: string; draining: boolean } | null>(null)
 const kickingSessionId = ref('')
-let touchDragActive = false
 
 const networkLabel = computed(() => {
   const n = me.value?.network
@@ -40,7 +34,6 @@ const fixedAddress = computed(() => {
 })
 
 const hasPersonalRoute = computed(() => !!fixedAddress.value)
-const canReorder = computed(() => (me.value?.servers?.length || 0) > 1)
 const usagePct = computed(() => {
   const u = me.value
   if (!u || !u.traffic_quota) return 0
@@ -48,7 +41,6 @@ const usagePct = computed(() => {
 })
 
 async function load() {
-  if (draggingId.value !== null || savingOrder.value) return
   try {
     me.value = await meApi.get()
     loadError.value = ''
@@ -79,115 +71,6 @@ const expiry = computed(() => {
   const days = daysUntil(u.expires_at)
   return { main: dateOnly(u.expires_at), sub: days === null ? '' : days < 0 ? '已过期' : days === 0 ? '今天到期' : `还剩 ${days} 天` }
 })
-
-function reorderLocal(sourceId: number, targetId: number) {
-  if (!me.value || sourceId === targetId) return
-  const list = [...me.value.servers]
-  const from = list.findIndex(item => item.site_id === sourceId)
-  const to = list.findIndex(item => item.site_id === targetId)
-  if (from < 0 || to < 0) return
-  const [moved] = list.splice(from, 1)
-  list.splice(to, 0, moved)
-  me.value = { ...me.value, servers: list }
-}
-
-async function commitOrder(previousIds: number[], previousActiveId?: number) {
-  if (!me.value) return
-  const nextIds = me.value.servers.map(item => item.site_id)
-  if (nextIds.length === previousIds.length && nextIds.every((id, idx) => id === previousIds[idx])) return
-  savingOrder.value = true
-  try {
-    const res = await meApi.reorderSites(nextIds)
-    me.value = res
-    const activeName = res.active_site_name || res.servers.find(s => s.active)?.name || ''
-    const activeChanged = !!res.active_site_id && res.active_site_id !== previousActiveId
-    if (res.draining > 0 && activeName) {
-      switchedNotice.value = { siteName: activeName, draining: true }
-      toast.success(`已将「${activeName}」设为首选，当前视频播完后回首页下拉刷新即可切换`)
-    } else if (hasPersonalRoute.value && (activeChanged || (res.seamless || 0) > 0) && activeName) {
-      switchedNotice.value = { siteName: activeName, draining: false }
-      toast.success(`已切换为「${activeName}」，回客户端首页下拉刷新即可生效（无需重登）`)
-    } else if (res.revoked > 0 && activeName) {
-      toast.success(`已切换为「${activeName}」，回客户端重新登录即可`)
-    } else {
-      toast.success('服务器顺序已更新')
-    }
-  } catch (error) {
-    toast.error(errorMessage(error, '排序保存失败'))
-    await load()
-  } finally {
-    savingOrder.value = false
-  }
-}
-
-function onDragStart(event: DragEvent, server: MyAccountServer) {
-  if (!canReorder.value || savingOrder.value || !me.value) return
-  draggingId.value = server.site_id
-  dragOverId.value = server.site_id
-  dragOrderBefore.value = me.value.servers.map(item => item.site_id)
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', String(server.site_id))
-  }
-}
-
-function onDragOver(event: DragEvent, target: MyAccountServer) {
-  if (draggingId.value === null) return
-  event.preventDefault()
-  dragOverId.value = target.site_id
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  if (draggingId.value !== target.site_id) reorderLocal(draggingId.value, target.site_id)
-}
-
-function onDrop(event: DragEvent) {
-  event.preventDefault()
-}
-
-async function onDragEnd() {
-  if (draggingId.value === null) return
-  const prev = [...dragOrderBefore.value]
-  const prevActive = me.value?.active_site_id
-  draggingId.value = null
-  dragOverId.value = null
-  dragOrderBefore.value = []
-  await commitOrder(prev, prevActive)
-}
-
-function onTouchStart(event: TouchEvent, server: MyAccountServer) {
-  if (!canReorder.value || savingOrder.value || !me.value || event.touches.length !== 1) return
-  touchDragActive = true
-  draggingId.value = server.site_id
-  dragOverId.value = server.site_id
-  dragOrderBefore.value = me.value.servers.map(item => item.site_id)
-}
-
-function onTouchMove(event: TouchEvent) {
-  if (!touchDragActive || draggingId.value === null || event.touches.length !== 1) return
-  event.preventDefault()
-  const touch = event.touches[0]
-  const element = document.elementFromPoint(touch.clientX, touch.clientY)?.closest<HTMLElement>('[data-site-id]')
-  const targetId = element ? Number(element.dataset.siteId) : 0
-  if (targetId) {
-    dragOverId.value = targetId
-    if (targetId !== draggingId.value) reorderLocal(draggingId.value, targetId)
-  }
-}
-
-async function onTouchEnd() {
-  if (!touchDragActive) return
-  touchDragActive = false
-  await onDragEnd()
-}
-
-async function promoteToTop(server: MyAccountServer) {
-  if (!me.value || savingOrder.value) return
-  const prev = me.value.servers.map(item => item.site_id)
-  const prevActive = me.value.active_site_id
-  if (prev[0] === server.site_id) return
-  const list = [server, ...me.value.servers.filter(item => item.site_id !== server.site_id)]
-  me.value = { ...me.value, servers: list }
-  await commitOrder(prev, prevActive)
-}
 
 async function copy(value: string) {
   if (await copyText(value)) toast.success('已复制')
@@ -331,91 +214,6 @@ async function changePassword() {
         </div>
 
         <template v-if="hasPersonalRoute">
-          <section class="bento-section">
-            <h2>客户端固定地址</h2>
-            <p class="faint hint">在 Emby 客户端里只需填写这一个地址，用你的源站账号密码登录。想换 Emby 服时把想看的服拖到下方第 1 位，回播放器首页下拉刷新即可无感生效，无需重新登录。有多个服时，也可以在下方直接添加每个服的地址。</p>
-            <div class="fixed-addr">
-              <span class="mono">{{ fixedAddress }}</span>
-              <UiButton variant="primary" size="sm" @click="copy(fixedAddress)"><Copy />复制地址</UiButton>
-            </div>
-            <div v-if="switchedNotice" class="switch-guide" role="status">
-              <RefreshCw class="switch-ico" />
-              <div class="switch-body">
-                <strong>
-                  {{ switchedNotice.draining ? `已预约切换至「${switchedNotice.siteName}」` : `已将「${switchedNotice.siteName}」设为首选` }}
-                </strong>
-                <p>
-                  <template v-if="switchedNotice.draining">
-                    当前正在播放的视频不会中断；播完退出后回到播放器首页下拉刷新，即可自动进入新片库（无需重新登录）。
-                  </template>
-                  <template v-else>
-                    直接切回播放器，退回首页下拉刷新即可看到新片库，无需重新登录。若当前停留在旧片详情页，请先返回首页再刷新。
-                  </template>
-                </p>
-              </div>
-              <button type="button" class="switch-close" aria-label="关闭提示" @click="switchedNotice = null"><X /></button>
-            </div>
-            <p v-else-if="me.draining_sessions" class="drain-note">
-              有设备正在播放视频，不会立即切断；关闭视频后回首页下拉刷新即可自动切换为「{{ me.active_site_name || '新服务器' }}」，无需重新登录。
-            </p>
-          </section>
-
-          <section class="bento-section">
-            <div class="block-head">
-              <h2>我的 Emby 服务器</h2>
-              <span v-if="canReorder" class="drag-hint">拖拽排序 · 第 1 位免重登无感生效</span>
-            </div>
-            <p v-if="!me.servers?.length" class="faint none">暂无可用服务器</p>
-            <TransitionGroup v-else name="list" tag="ul" class="sortable-servers">
-              <li
-                v-for="(server, index) in me.servers"
-                :key="server.site_id"
-                :data-site-id="server.site_id"
-                class="server-card"
-                :class="{
-                  current: server.active || index === 0,
-                  disabled: !server.enabled,
-                  dragging: draggingId === server.site_id,
-                  over: dragOverId === server.site_id && draggingId !== null && draggingId !== server.site_id,
-                  movable: canReorder,
-                }"
-                :draggable="canReorder && !savingOrder"
-                @dragstart="onDragStart($event, server)"
-                @dragover="onDragOver($event, server)"
-                @drop="onDrop"
-                @dragend="onDragEnd"
-              >
-                <span
-                  v-if="canReorder"
-                  class="grip"
-                  aria-label="拖动排序"
-                  title="按住拖动排序"
-                  @touchstart="onTouchStart($event, server)"
-                  @touchmove="onTouchMove"
-                  @touchend="onTouchEnd"
-                  @touchcancel="onTouchEnd"
-                >
-                  <GripVertical />
-                </span>
-                <span class="rank num" :class="{ primary: index === 0 }">{{ index === 0 ? '首选' : `#${index + 1}` }}</span>
-                <div class="server-info">
-                  <span class="server-name">{{ server.name }}<span v-if="server.direct_stream" class="direct-pill">直连免流</span></span>
-                  <small v-if="server.active" class="server-state good"><span class="dot good" />当前生效中</small>
-                  <small v-else-if="!server.enabled" class="faint">暂不可用</small>
-                  <small v-else class="faint">拖到第 1 位即可无感切换</small>
-                </div>
-                <UiButton
-                  v-if="index > 0 && server.enabled"
-                  variant="secondary"
-                  size="sm"
-                  :disabled="savingOrder"
-                  @click="promoteToTop(server)"
-                >
-                  <ArrowUpToLine />设为首选
-                </UiButton>
-              </li>
-            </TransitionGroup>
-          </section>
 
           <section v-if="me.servers?.filter(s => s.enabled).length > 1" class="bento-section">
             <h2>服务器地址</h2>
