@@ -1766,11 +1766,91 @@ func (rt *shareUserRuntime) clearLoginFailures(key string) {
 }
 
 func (rt *shareUserRuntime) interceptLogin(w http.ResponseWriter, r *http.Request, site Site, clientIP string) (*http.Request, *shareLoginPending, *shareUserState, bool) {
-	// NEP Share: pure reverse proxy. Logins are never intercepted;
-	// every AuthenticateByName request passes straight through to the
-	// upstream server, which validates the user's own credentials.
-	// Share login (代登) is disabled.
-	return r, nil, nil, false
+	// NEP Share: pure reverse proxy with light session registration.
+	// The user's own credentials pass straight through to the upstream
+	// server, which validates them. No credential swap, no local password
+	// check, no block/expiry/device/concurrency enforcement at login.
+	// When the upstream login succeeds, the returned access token is
+	// registered as a session for the share user that owns this route
+	// (personal route) or whose username was used (direct site login),
+	// so the panel can see the login. Registration is best effort:
+	// if it fails, the login itself still succeeds (see finish()).
+	if r.Body == nil {
+		return r, nil, nil, false
+	}
+	original := r.Body
+	buffered, err := io.ReadAll(io.LimitReader(original, shareLoginBodyLimit+1))
+	restore := func() *http.Request {
+		r.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(buffered), original), closer: original}
+		return r
+	}
+	if err != nil || len(buffered) > shareLoginBodyLimit {
+		return restore(), nil, nil, false
+	}
+	parsed, ok := parseShareLoginBody(r.Header.Get("Content-Type"), buffered)
+	if !ok || strings.TrimSpace(parsed.username) == "" {
+		return restore(), nil, nil, false
+	}
+	routeUserID, isPersonalRoute := shareRouteUserFromContext(r.Context())
+	var state *shareUserState
+	if isPersonalRoute {
+		state = rt.userStateByID(routeUserID)
+	} else {
+		lookup := strings.ToLower(strings.TrimSpace(parsed.username))
+		rt.mu.RLock()
+		userID, known := rt.byName[lookup]
+		s := rt.users[userID]
+		var assigned bool
+		if known && s != nil {
+			_, assigned = s.sites[site.ID]
+		}
+		rt.mu.RUnlock()
+		if !known || s == nil || !assigned {
+			return restore(), nil, nil, false
+		}
+		state = s
+	}
+	if state == nil {
+		return restore(), nil, nil, false
+	}
+	device := firstNonEmptyString(
+		embyRequestAuthorizationAttribute(r, "Device"),
+		r.Header.Get("X-Emby-Device-Name"),
+		queryParamCaseInsensitive(r, "X-Emby-Device-Name"),
+	)
+	client := firstNonEmptyString(
+		embyRequestAuthorizationAttribute(r, "Client"),
+		r.Header.Get("X-Emby-Client"),
+		queryParamCaseInsensitive(r, "X-Emby-Client"),
+	)
+	if decoded, err := url.QueryUnescape(device); err == nil {
+		device = decoded
+	}
+	deviceID := firstNonEmptyString(
+		embyRequestAuthorizationAttribute(r, "DeviceId"),
+		r.Header.Get("X-Emby-Device-Id"),
+		queryParamCaseInsensitive(r, "X-Emby-Device-Id"),
+	)
+	var virtualServerID string
+	if isPersonalRoute {
+		virtualServerID = rt.personalVirtualServerID(state.id)
+	}
+	pending := &shareLoginPending{
+		rt:              rt,
+		user:            state,
+		siteID:          site.ID,
+		siteName:        site.Name,
+		deviceID:        truncateShareText(deviceID, 128),
+		device:          truncateShareText(device, 128),
+		client:          truncateShareText(client, 128),
+		clientIP:        clientIP,
+		clientHeaders:   extractShareHandoffClientHeaders(r),
+		virtualServerID: virtualServerID,
+		parsed:          parsed,
+		// candidates intentionally empty: no credential swap, no
+		// failover. The request body is passed through untouched.
+	}
+	return restore(), pending, state, false
 }
 
 func truncateShareText(value string, limit int) string {
@@ -2238,10 +2318,11 @@ func (c *shareLoginCapture) finish(pending *shareLoginPending) {
 		err := pending.rt.registerSession(pending, token, strings.TrimSpace(payload.User.ID))
 		finishInflight()
 		if err != nil {
-			log.Printf("share login: record session: %v", err)
-			pending.rt.cleanupFailedShareLoginToken(pending, token)
-			writeShareJSONError(c.target, http.StatusServiceUnavailable, "登录状态保存失败，请稍后重试")
-			return
+			// Light registration is best effort: the upstream login
+			// already succeeded, so never block it (and never log the
+			// user out upstream) just because the session could not
+			// be recorded. The panel simply won't show this login.
+			log.Printf("share login: record session failed (best effort, login continues): %v", err)
 		}
 		if pending.virtualServerID != "" {
 			if rewritten := rewriteShareLoginResponseServerID(decodedBody, pending.virtualServerID); len(rewritten) > 0 {
@@ -2305,13 +2386,11 @@ func (rt *shareUserRuntime) registerSession(pending *shareLoginPending, token st
 		act.draining = false
 		act.drainingSince = time.Time{}
 	}
-	maxDevices := pending.user.maxDevices
+	// NEP Share light registration: no device limit. A re-login from
+	// the same device keeps the old session; no device is signed out.
 	rt.mu.Unlock()
 	rt.sessionStoreMu.Unlock()
 	tokLock.Unlock()
-	if err := rt.enforceDeviceLimit(pending.user.id, pending.siteID, hash, pending.deviceID, maxDevices); err != nil {
-		log.Printf("share user %d: device limit: %v", pending.user.id, err)
-	}
 	return nil
 }
 

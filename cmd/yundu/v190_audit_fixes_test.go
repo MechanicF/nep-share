@@ -145,9 +145,11 @@ func TestV190Direct302CacheIsolationAndNoFallbackCaching(t *testing.T) {
 	}
 }
 
-// Audit Fix #2: Share login must fail closed (503) and clean up the upstream token
-// if local session persistence fails, never handing an untracked upstream token to the client.
-func TestV190ShareLoginFailsClosedAndLogsOutOnPersistError(t *testing.T) {
+// P0-1 light registration (2026-12-10): session persistence is best effort.
+// If local session persistence fails, the upstream login still succeeds
+// with its token and no upstream logout is issued; the panel simply does
+// not show this login. (Supersedes the old fail-closed Audit Fix #2.)
+func TestV190ShareLoginBestEffortOnPersistError(t *testing.T) {
 	logoutCh := make(chan http.Header, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -192,7 +194,8 @@ func TestV190ShareLoginFailsClosedAndLogsOutOnPersistError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalize user: %v", err)
 	}
-	if _, err := app.saveShareUser(0, uIn); err != nil {
+	userID, err := app.saveShareUser(0, uIn)
+	if err != nil {
 		t.Fatalf("save user: %v", err)
 	}
 	app.reloadShareUsers()
@@ -214,24 +217,18 @@ func TestV190ShareLoginFailsClosedAndLogsOutOnPersistError(t *testing.T) {
 	loginRec := httptest.NewRecorder()
 	inst.handler.ServeHTTP(loginRec, loginReq)
 
-	if loginRec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 when session persistence fails, got %d body=%s", loginRec.Code, loginRec.Body.String())
+	if loginRec.Code != http.StatusOK || !strings.Contains(loginRec.Body.String(), "tok-ephemeral-1") {
+		t.Fatalf("expected 200 with upstream token when persistence fails, got %d body=%s", loginRec.Code, loginRec.Body.String())
 	}
-	if strings.Contains(loginRec.Body.String(), "tok-ephemeral-1") {
-		t.Fatalf("upstream AccessToken must NEVER be returned when persistence fails: %s", loginRec.Body.String())
+	if _, sessions := app.pm.shares.usage(userID); sessions != 0 {
+		t.Fatalf("sessions = %d, want 0 (persist failed, login still ok)", sessions)
 	}
 
-	// Upstream logout must be invoked with the same device identity and token.
+	// No upstream logout may be issued: the login succeeded.
 	select {
 	case hdr := <-logoutCh:
-		if hdr.Get("X-Emby-Token") != "tok-ephemeral-1" {
-			t.Fatalf("expected logout token tok-ephemeral-1, got %q", hdr.Get("X-Emby-Token"))
-		}
-		if auth := hdr.Get("X-Emby-Authorization"); !strings.Contains(auth, `DeviceId="dev-fail-1"`) || !strings.Contains(auth, `Client="SenPlayer"`) {
-			t.Fatalf("expected logout to reuse login device identity, got %q", auth)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for upstream cleanup logout after persist failure")
+		t.Fatalf("unexpected upstream logout on persist failure, token=%q", hdr.Get("X-Emby-Token"))
+	case <-time.After(300 * time.Millisecond):
 	}
 
 	// Once DB recovers, login succeeds and registers the session cleanly.
