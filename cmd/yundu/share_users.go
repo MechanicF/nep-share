@@ -2459,11 +2459,18 @@ func (rt *shareUserRuntime) registerSession(pending *shareLoginPending, token st
 		act.draining = false
 		act.drainingSince = time.Time{}
 	}
-	// NEP Share light registration: no device limit. A re-login from
-	// the same device keeps the old session; no device is signed out.
 	rt.mu.Unlock()
 	rt.sessionStoreMu.Unlock()
 	tokLock.Unlock()
+	// NEP Share light registration: no device count limit, but a
+	// re-login from the same device replaces that device's older
+	// session on the same site, so one device cannot pile up a
+	// session per login. Best effort like the registration itself:
+	// the upstream login already succeeded, so a failure here must
+	// not block it. maxDevices 0 keeps the count limit disabled.
+	if err := rt.enforceDeviceLimit(pending.user.id, pending.siteID, hash, pending.deviceID, 0); err != nil {
+		log.Printf("share login: replace stale same-device session failed (best effort): %v", err)
+	}
 	return nil
 }
 
@@ -2576,6 +2583,77 @@ func (rt *shareUserRuntime) deviceCount(userID int64) int {
 		seen[k] = true
 	}
 	return len(seen)
+}
+
+// shareStaleSessionRetention bounds how long an idle share session stays
+// in the database. Sessions untouched for longer are deleted (database row
+// and in-memory entry); the upstream token is not logged out, it is simply
+// forgotten, so a client that comes back must sign in again.
+const shareStaleSessionRetention = 30 * 24 * time.Hour
+
+// pruneStaleSessions deletes share sessions whose last_seen_at is older
+// than shareStaleSessionRetention and drops them from the in-memory
+// session store. It returns the number of deleted rows.
+func (rt *shareUserRuntime) pruneStaleSessions(now time.Time) (int, error) {
+	if rt == nil || rt.db == nil {
+		return 0, nil
+	}
+	cutoffTime := now.Add(-shareStaleSessionRetention)
+	cutoff := cutoffTime.UTC().Format("2006-01-02 15:04:05")
+	tx, err := rt.db.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT token_hash FROM share_user_sessions WHERE last_seen_at < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	hashes := make([]string, 0)
+	for rows.Next() {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		hashes = append(hashes, hash)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	if len(hashes) == 0 {
+		return 0, tx.Commit()
+	}
+	if _, err := tx.Exec(`DELETE FROM share_user_sessions WHERE last_seen_at < ?`, cutoff); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	// Drop the pruned sessions from memory. A hash re-registered after
+	// the transaction committed has a fresh lastSeen, so only drop
+	// entries that are absent from lastSeen or older than the cutoff.
+	rt.sessionStoreMu.Lock()
+	rt.mu.Lock()
+	for _, hash := range hashes {
+		if at, ok := rt.lastSeen[hash]; ok && !at.Before(cutoffTime) {
+			continue
+		}
+		delete(rt.sessions, hash)
+		delete(rt.lastSeen, hash)
+		delete(rt.dirtyClientIP, hash)
+		delete(rt.activity, hash)
+	}
+	rt.mu.Unlock()
+	rt.sessionStoreMu.Unlock()
+	rt.handoffMu.Lock()
+	for _, hash := range hashes {
+		delete(rt.handoffLocks, hash)
+	}
+	rt.handoffMu.Unlock()
+	return len(hashes), nil
 }
 
 // ---------------------------------------------------------------------------

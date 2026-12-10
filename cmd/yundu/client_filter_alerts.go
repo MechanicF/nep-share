@@ -373,6 +373,21 @@ func runShareAlertMonitor(ctx context.Context, db *DB, shares *shareUserRuntime)
 	defer timer.Stop()
 	ticker := time.NewTicker(shareAlertCheckInterval)
 	defer ticker.Stop()
+	// Stale share sessions are pruned at most once a day, starting with
+	// the first check after startup so a backlog is cleaned up promptly.
+	// Best effort housekeeping: a failure is logged and retried tomorrow.
+	lastPrune := time.Time{}
+	prune := func(now time.Time) {
+		if now.Sub(lastPrune) < 24*time.Hour {
+			return
+		}
+		lastPrune = now
+		if n, err := shares.pruneStaleSessions(now); err != nil {
+			log.Printf("[share-sessions] prune stale sessions failed: %v", err)
+		} else if n > 0 {
+			log.Printf("[share-sessions] pruned %d stale sessions (idle > %s)", n, shareStaleSessionRetention)
+		}
+	}
 
 	for {
 		select {
@@ -380,8 +395,10 @@ func runShareAlertMonitor(ctx context.Context, db *DB, shares *shareUserRuntime)
 			return
 		case <-timer.C:
 			checkAndSendShareAlerts(ctx, db, shares, time.Now())
+			prune(time.Now())
 		case <-ticker.C:
 			checkAndSendShareAlerts(ctx, db, shares, time.Now())
+			prune(time.Now())
 		}
 	}
 }
