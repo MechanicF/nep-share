@@ -258,7 +258,7 @@ jobs:
           set -euo pipefail
           candidates=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
-            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | (grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-nep\.[0-9]+)?$' || true) \
             | sort -V -r)
           if [ -z "$candidates" ]; then
             echo "No published stable releases found; skipping :latest promotion."
