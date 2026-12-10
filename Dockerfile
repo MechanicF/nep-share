@@ -1,7 +1,7 @@
 # Frontend build stage: the panel UI is embedded into the Go binary
 # (web/embed.go), so build it here instead of relying on committed build
 # artifacts in web/static/app. Node 22.16.0 matches the CI workflow.
-FROM node:22.16.0-alpine AS frontend
+FROM node:26.14.0-alpine AS frontend
 
 WORKDIR /app/ui
 COPY ui/package.json ui/package-lock.json ./
