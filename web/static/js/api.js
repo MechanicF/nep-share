@@ -283,6 +283,7 @@ const API = {
   parseSiteMessage(text) { return this.request('POST', '/api/site-data/parse-message', { text }); },
   // Share users
   listShareUsers() { return this.request('GET', '/api/share-users'); },
+  listShareUsersPage(page = 1, limit = 50) { return this.request('GET', '/api/share-users?page=' + encodeURIComponent(page) + '&limit=' + encodeURIComponent(limit)); },
   createShareUser(data) { return this.request('POST', '/api/share-users', data); },
   getShareUser(id) { return this.request('GET', '/api/share-users/' + encodeURIComponent(id)); },
   updateShareUser(id, data) { return this.request('PUT', '/api/share-users/' + encodeURIComponent(id), data); },

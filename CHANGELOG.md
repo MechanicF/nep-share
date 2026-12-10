@@ -1,5 +1,12 @@
 # 更新记录
 
+## v1.9.3-nep.22
+
+- 登出头不再带 token：上游登出只用 X-Emby-Token 鉴权，X-Emby-Authorization 不再含 token。
+- x/net 升到 v0.62.0：修 CVE-2026-78661 / CVE-2026-97045（govulncheck 确认修前 0 可达）。
+- 构建上下文瘦身：.dockerignore 加 ui/node_modules/ 与 web/static/app/，上下文约 188M 降到 22kB。
+- legacy 分享账号页接分页：legacy 页改调分页接口，每页 50 条，带上一页/下一页与空页 clamp；Vue 页早已接分页，本次只补 legacy。
+
 ## v1.9.3-nep.21
 
 - **PlaybackInfo 503 根因（nouo 视频不能看）**：动态发现容量放宽——DNS worker 池 32→64、全局解析并发 8→16、每站解析并发 2→4，内存预算（全局 256MB / 每站 64MB）不变；晚高峰多人同时点播触发 capacity_limit → 503 的情况应减少。自动 fallback 包不住主视频 URL 时多记一行日志（item ID + 主/ fallback 诊断码 + 档位），不再只剩通用报错。

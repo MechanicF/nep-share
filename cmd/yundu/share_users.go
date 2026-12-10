@@ -3290,7 +3290,7 @@ func newShareLogoutFunc(transport http.RoundTripper, target *url.URL, policy UAH
 			rawDeviceID = newNeutralEmbyDeviceID()
 		}
 		deviceID := quoteEmbyAuthValue(rawDeviceID, defaultUpstreamEmbyDevice)
-		request.Header.Set("X-Emby-Authorization", fmt.Sprintf(`MediaBrowser Client="%s", Device="%s", DeviceId="%s", Version="%s", Token="%s"`, client, device, deviceID, authVersion, token))
+		request.Header.Set("X-Emby-Authorization", fmt.Sprintf(`MediaBrowser Client="%s", Device="%s", DeviceId="%s", Version="%s"`, client, device, deviceID, authVersion))
 		applyUAHeaderPolicy(request.Header, policy)
 		headers.apply(request.Header, &endpoint)
 		clientHTTP := &http.Client{

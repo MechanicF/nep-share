@@ -3,6 +3,13 @@ const SHARE_GB = 1024 * 1024 * 1024;
 let shareUsersCache = [];
 let shareSitesCache = [];
 
+// Server-side pagination (same page size as the Vue panel): only one page
+// of users is fetched and decrypted per open, never the whole list.
+const SHARE_USERS_PAGE_SIZE = 50;
+let shareUsersPage = 1;
+let shareUsersTotal = 0;
+let shareUsersTotalPages = 1;
+
 function shareFormatBytes(value) {
   const bytes = Number(value) || 0;
   if (bytes <= 0) return '0 B';
@@ -101,20 +108,41 @@ function renderShareUserRows(users) {
   }).join('')}</div>`;
 }
 
-async function loadShareUsers() {
+async function loadShareUsers(page = shareUsersPage) {
   const list = document.getElementById('share-user-container');
   if (!list) return;
+  shareUsersPage = Math.max(1, Number(page) || 1);
   try {
-    const [users, sites] = await Promise.all([API.listShareUsers(), API.listSites()]);
+    const [resp, sites] = await Promise.all([API.listShareUsersPage(shareUsersPage, SHARE_USERS_PAGE_SIZE), API.listSites()]);
     if (Router.current !== 'share-users') return;
-    shareUsersCache = Array.isArray(users) ? users : [];
+    // Paged response: { users, total, page, limit }. A bare array is still
+    // tolerated so an older cached API shape cannot break the page.
+    const users = Array.isArray(resp) ? resp : (resp && Array.isArray(resp.users) ? resp.users : []);
+    const total = resp && typeof resp.total === 'number' ? resp.total : users.length;
+    shareUsersTotal = total;
+    shareUsersTotalPages = Math.max(1, Math.ceil(total / SHARE_USERS_PAGE_SIZE));
+    if (!users.length && total > 0 && shareUsersPage > 1) {
+      // The requested page became empty (e.g. its last user was deleted):
+      // clamp to the last page and reload once.
+      shareUsersPage = shareUsersTotalPages;
+      return loadShareUsers();
+    }
+    shareUsersCache = users;
     shareSitesCache = Array.isArray(sites) ? sites : (sites && Array.isArray(sites.sites) ? sites.sites : []);
     const summary = document.getElementById('share-user-summary');
-    if (summary) summary.innerHTML = `共 <strong>${shareUsersCache.length}</strong> 个分享账号`;
+    if (summary) summary.innerHTML = `共 <strong>${shareUsersTotal}</strong> 个分享账号 · 第 ${shareUsersPage} / ${shareUsersTotalPages} 页`;
     list.innerHTML = renderShareUserRows(shareUsersCache);
+    renderShareUsersPagination();
   } catch (error) {
     if (Router.current === 'share-users') list.innerHTML = `<p class="form-help">读取失败：${esc(error.message || '')}</p>`;
   }
+}
+
+function renderShareUsersPagination() {
+  const bar = document.getElementById('share-user-pagination');
+  if (!bar) return;
+  if (shareUsersTotalPages <= 1) { bar.innerHTML = ''; return; }
+  bar.innerHTML = `<button type="button" class="btn-modal secondary" data-share-action="prev-page" ${shareUsersPage <= 1 ? 'disabled' : ''}>上一页</button><span class="form-help">第 ${shareUsersPage} / ${shareUsersTotalPages} 页</span><button type="button" class="btn-modal secondary" data-share-action="next-page" ${shareUsersPage >= shareUsersTotalPages ? 'disabled' : ''}>下一页</button>`;
 }
 
 async function shareSiteAccountOptions(siteId, selected) {
@@ -300,6 +328,7 @@ function renderShareUsers() {
       </div>
       <p class="form-help share-intro">朋友在 Emby 客户端填入站点的反代地址，用自己的源站账号密码登录，视频全程经服务器中转。</p>
       <div id="share-user-container"></div>
+      <div id="share-user-pagination" class="share-pagination"></div>
     </div>`;
   if (!page.dataset.shareBound) {
     page.dataset.shareBound = '1';
@@ -310,6 +339,8 @@ function renderShareUsers() {
       const card = button.closest('[data-share-id]');
       const user = card ? shareUsersCache.find(item => String(item.id) === card.dataset.shareId) : null;
       if (action === 'create') return openShareUserForm(null);
+      if (action === 'prev-page') return loadShareUsers(shareUsersPage - 1);
+      if (action === 'next-page') return loadShareUsers(shareUsersPage + 1);
       if (!user) return;
       if (action === 'edit') return openShareUserForm(user);
       if (action === 'more') return openShareUserMore(user);

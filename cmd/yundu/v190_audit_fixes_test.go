@@ -479,3 +479,40 @@ func parseAttrFromHeader(hdr, key string) string {
 	req.Header.Set("X-Emby-Authorization", hdr)
 	return embyRequestAuthorizationAttribute(req, key)
 }
+
+// Regression: upstream logout must carry the token ONLY in X-Emby-Token.
+// The X-Emby-Authorization header must not contain the real token, a
+// Token attribute, or a fmt %!(EXTRA...) marker (4 verbs / 4 args).
+func TestV190LogoutAuthorizationHasNoToken(t *testing.T) {
+	var gotToken, gotAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/Sessions/Logout") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		gotToken = r.Header.Get("X-Emby-Token")
+		gotAuth = r.Header.Get("X-Emby-Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream: %v", err)
+	}
+	logoutFn := newShareLogoutFunc(http.DefaultTransport, target, UAHeaderPolicy{}, upstreamHeaderPolicy{})
+	if err := logoutFn(withShareLogoutIdentity(context.Background(), "SenPlayer", "iPad", "dev-ipad-9"), "tok-secret-123"); err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	if gotToken != "tok-secret-123" {
+		t.Fatalf("X-Emby-Token = %q, want tok-secret-123", gotToken)
+	}
+	if strings.Contains(gotAuth, "tok-secret-123") || strings.Contains(gotAuth, "Token=") || strings.Contains(gotAuth, "%!(EXTRA") {
+		t.Fatalf("X-Emby-Authorization must not carry the token: %q", gotAuth)
+	}
+	for _, want := range []string{`Client="SenPlayer"`, `Device="iPad"`, `DeviceId="dev-ipad-9"`, `Version=`} {
+		if !strings.Contains(gotAuth, want) {
+			t.Fatalf("X-Emby-Authorization missing %s: %q", want, gotAuth)
+		}
+	}
+}

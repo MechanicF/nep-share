@@ -18,3 +18,7 @@ meridian.exe
 .idea
 .vscode
 yundu
+
+# Built inside the image; never ship host copies into the context.
+ui/node_modules/
+web/static/app/
