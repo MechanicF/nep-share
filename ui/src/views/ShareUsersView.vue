@@ -9,7 +9,7 @@ import ShareUserForm from '@/components/share/ShareUserForm.vue'
 import ShareUserDetail from '@/components/share/ShareUserDetail.vue'
 import ShareTextDialog from '@/components/share/ShareTextDialog.vue'
 import RedeemCodesPanel from '@/components/share/RedeemCodesPanel.vue'
-import { danmakuApi, shareApi, sitesApi, type DanmakuSource, type ShareStatus, type ShareUser, type Site } from '@/api'
+import { danmakuApi, shareApi, sitesApi, type DanmakuSource, type ShareStatus, type ShareUser, type ShareUserListCounts, type Site } from '@/api'
 import { usePointerSort } from '@/composables/usePointerSort'
 import { copyText, daysUntil, dateOnly, formatBytes, relativeTime } from '@/utils/format'
 import { errorMessage, toast } from '@/stores/toast'
@@ -26,6 +26,20 @@ const query = ref('')
 const filter = ref<'all' | ShareStatus>('all')
 const viewMode = ref<'users' | 'codes'>('users')
 
+// Server-side pagination: the list endpoint only returns one page, and the
+// totals come from the same response so the filter tabs keep full-list
+// numbers while only the current page is rendered.
+const PAGE_SIZE = 50
+const page = ref(1)
+const total = ref(0)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
+const serverCounts = ref<ShareUserListCounts | null>(null)
+const serverOnline = ref<number | null>(null)
+const serverTraffic = ref<number | null>(null)
+const serverHasAdminOwner = ref<boolean | null>(null)
+const detailUser = ref<ShareUser | null>(null)
+let queryTimer: ReturnType<typeof setTimeout> | undefined
+
 const formOpen = ref(false)
 const editing = ref<ShareUser | null>(null)
 const selectedId = ref<number | null>(null)
@@ -33,8 +47,29 @@ const textOpen = ref(false)
 const shareText = ref('')
 const justCreated = ref(false)
 
-const selected = computed(() => users.value.find(u => u.id === selectedId.value) || null)
-const hasAdminOwner = computed(() => users.value.some(u => u.is_admin))
+const selected = computed(() => users.value.find(u => u.id === selectedId.value) || (detailUser.value?.id === selectedId.value ? detailUser.value : null))
+
+// The selected user may live on another page: fetch it so the detail drawer
+// still opens from a deep link (?user=<id>) or after a reload.
+async function ensureSelectedLoaded() {
+  if (selectedId.value == null) {
+    detailUser.value = null
+    return
+  }
+  if (users.value.some(u => u.id === selectedId.value)) {
+    detailUser.value = null
+    return
+  }
+  try {
+    detailUser.value = await shareApi.get(selectedId.value)
+  } catch {
+    detailUser.value = null
+  }
+}
+watch(selectedId, () => {
+  void ensureSelectedLoaded()
+})
+const hasAdminOwner = computed(() => serverHasAdminOwner.value ?? users.value.some(u => u.is_admin))
 const creatingAdminOwner = ref(false)
 const savingOrder = ref(false)
 const pointerSort = usePointerSort()
@@ -46,15 +81,33 @@ async function load(silent = false) {
   if (!silent) loading.value = true
   try {
     const [list, siteList, dmList] = await Promise.all([
-      shareApi.list(),
+      shareApi.listPage({
+        page: page.value,
+        limit: PAGE_SIZE,
+        q: query.value.trim() || undefined,
+        status: filter.value === 'all' ? undefined : filter.value,
+      }),
       sitesApi.list(),
       danmakuApi.list().catch(() => [] as DanmakuSource[]),
     ])
     if (gen !== listLoadGen) return
-    users.value = list
+    if (!list.users.length && list.total > 0 && page.value > 1) {
+      // The requested page became empty (e.g. the last user on it was
+      // deleted): clamp to the last page and reload once.
+      page.value = Math.max(1, Math.ceil(list.total / PAGE_SIZE))
+      void load(true)
+      return
+    }
+    users.value = list.users
+    total.value = list.total
+    serverCounts.value = list.counts
+    serverOnline.value = list.online
+    serverTraffic.value = list.traffic_used
+    serverHasAdminOwner.value = list.has_admin_owner
     sites.value = siteList
     danmakuSources.value = dmList
     loadError.value = ''
+    await ensureSelectedLoaded()
   } catch (error) {
     if (gen !== listLoadGen) return
     loadError.value = errorMessage(error, '读取失败')
@@ -78,8 +131,28 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   clearInterval(timer)
+  clearTimeout(queryTimer)
   document.removeEventListener('keydown', onKey)
 })
+
+// Server-side search is debounced so typing does not fire a request per keystroke.
+watch(query, () => {
+  clearTimeout(queryTimer)
+  queryTimer = setTimeout(() => {
+    page.value = 1
+    void load(true)
+  }, 300)
+})
+watch(filter, () => {
+  page.value = 1
+  void load(true)
+})
+
+function changePage(next: number) {
+  if (next < 1 || next > totalPages.value || next === page.value) return
+  page.value = next
+  void load(true)
+}
 watch(
   () => route.query.new,
   value => {
@@ -106,19 +179,16 @@ watch(
 )
 
 const counts = computed(() => {
+  if (serverCounts.value) return { ...serverCounts.value }
   const result: Record<string, number> = { all: users.value.length, active: 0, disabled: 0, expired: 0, quota: 0 }
   for (const user of users.value) result[user.status]++
   return result
 })
-const online = computed(() => users.value.reduce((sum, u) => sum + (u.session_count || 0), 0))
-const traffic = computed(() => users.value.reduce((sum, u) => sum + (u.traffic_used || 0), 0))
-const visible = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  return users.value.filter(user => {
-    if (filter.value !== 'all' && user.status !== filter.value) return false
-    return !q || [user.username, user.route_prefix || '', user.note, ...user.sites.map(s => s.site_name || '')].some(v => (v || '').toLowerCase().includes(q))
-  })
-})
+const online = computed(() => serverOnline.value ?? users.value.reduce((sum, u) => sum + (u.session_count || 0), 0))
+const traffic = computed(() => serverTraffic.value ?? users.value.reduce((sum, u) => sum + (u.traffic_used || 0), 0))
+// Search and status filtering happen server-side now; the list only holds
+// the current page.
+const visible = computed(() => users.value)
 const canSort = computed(() => filter.value === 'all' && !query.value.trim() && users.value.length > 1 && !savingOrder.value)
 
 function openUserDetail(user: ShareUser) {
@@ -152,7 +222,17 @@ function startUserSort(event: PointerEvent, user: ShareUser) {
     onCommit: async (next, previous) => {
       savingOrder.value = true
       try {
-        await shareApi.reorder(next.map(u => u.id))
+        let ids = next.map(u => u.id)
+        if (total.value > users.value.length) {
+          // The reorder API needs the full order, but only the current
+          // page is loaded: fetch it once and splice the reordered page
+          // back into place.
+          const all = await shareApi.listPage({ limit: 'all' })
+          const full = all.users.map(u => u.id)
+          full.splice((page.value - 1) * PAGE_SIZE, next.length, ...ids)
+          ids = full
+        }
+        await shareApi.reorder(ids)
         toast.success('分享账号顺序已保存')
       } catch (error) {
         users.value = previous
@@ -290,10 +370,13 @@ const FILTERS: { key: 'all' | ShareStatus; label: string }[] = [
           <p>{{ loadError }}</p>
           <UiButton @click="load()">重试</UiButton>
         </div>
-        <div v-else-if="!users.length" class="empty">
-          <h2>还没有分享账号</h2>
-          <p>新建一个账号发给朋友，他用自己的源站账号就能在 Emby 客户端里登录你的服务器。</p>
-          <UiButton variant="primary" @click="openCreate"><Plus />新建分享账号</UiButton>
+        <div v-else-if="!total" class="empty">
+          <template v-if="!query.trim() && filter === 'all'">
+            <h2>还没有分享账号</h2>
+            <p>新建一个账号发给朋友，他用自己的源站账号就能在 Emby 客户端里登录你的服务器。</p>
+            <UiButton variant="primary" @click="openCreate"><Plus />新建分享账号</UiButton>
+          </template>
+          <p v-else>没有符合条件的账号</p>
         </div>
         <div v-else class="table" role="table" aria-label="分享账号列表">
           <div class="row head" role="row">
@@ -376,6 +459,11 @@ const FILTERS: { key: 'all' | ShareStatus; label: string }[] = [
           </TransitionGroup>
           <p v-if="!visible.length" class="none">没有符合条件的账号</p>
         </div>
+        <div v-if="!loading && !loadError && total > 0" class="pagination">
+          <UiButton variant="secondary" size="sm" :disabled="page <= 1" @click="changePage(page - 1)">上一页</UiButton>
+          <span class="page-info">第 {{ page }} / {{ totalPages }} 页 · 共 {{ total }} 条</span>
+          <UiButton variant="secondary" size="sm" :disabled="page >= totalPages" @click="changePage(page + 1)">下一页</UiButton>
+        </div>
       </div>
     </template>
 
@@ -402,6 +490,8 @@ const FILTERS: { key: 'all' | ShareStatus; label: string }[] = [
 
 <style scoped>
 .head-acts { display: flex; align-items: center; gap: 8px; }
+.pagination { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 12px 16px; border-top: 1px solid var(--border); }
+.page-info { font-size: 13px; color: var(--text-2); }
 .kbd-on-inverse { margin-left: 4px; background: transparent; border-color: color-mix(in srgb, var(--inverse-text) 28%, transparent); color: color-mix(in srgb, var(--inverse-text) 72%, transparent); }
 
 .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 0 0 18px; }

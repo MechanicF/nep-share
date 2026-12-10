@@ -27,6 +27,8 @@ import type {
   ShareSelfNetwork,
   ShareUser,
   ShareUserInput,
+  ShareUserListParams,
+  ShareUserListResponse,
   Site,
   SiteAccount,
   SpeedtestCustomTarget,
@@ -293,8 +295,22 @@ export const sitesApi = {
   },
 }
 
+// Builds the query string for the paged share-user list. Only set
+// parameters are sent, so a bare call keeps the legacy bare-array response.
+export function buildShareUserListQuery(params: ShareUserListParams): string {
+  const query = new URLSearchParams()
+  if (params.page !== undefined) query.set('page', String(params.page))
+  if (params.limit !== undefined) query.set('limit', String(params.limit))
+  if (params.q) query.set('q', params.q)
+  if (params.status && params.status !== 'all') query.set('status', params.status)
+  const text = query.toString()
+  return text ? `?${text}` : ''
+}
+
 export const shareApi = {
   list: () => api.get<ShareUser[]>('/api/share-users'),
+  listPage: (params: ShareUserListParams = {}) =>
+    api.get<ShareUserListResponse>(`/api/share-users${buildShareUserListQuery(params)}`),
   liveSessions: () => api.get<LiveShareSession[]>('/api/live-sessions'),
   get: (userId: number) => api.get<ShareUser>(`/api/share-users/${id(userId)}`),
   create: (input: ShareUserInput) => api.post<ShareUser>('/api/share-users', input),

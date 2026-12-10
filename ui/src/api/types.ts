@@ -113,6 +113,32 @@ export interface ShareSelfNetwork {
 
 export type ShareStatus = 'active' | 'disabled' | 'expired' | 'quota'
 
+export interface ShareUserListCounts {
+  all: number
+  active: number
+  disabled: number
+  expired: number
+  quota: number
+}
+
+export interface ShareUserListResponse {
+  users: ShareUser[]
+  total: number
+  page: number
+  limit: number
+  counts: ShareUserListCounts
+  online: number
+  traffic_used: number
+  has_admin_owner: boolean
+}
+
+export interface ShareUserListParams {
+  page?: number
+  limit?: number | 'all'
+  q?: string
+  status?: 'all' | ShareStatus
+}
+
 export interface MyAccountDanmakuSource {
   id: number
   name: string

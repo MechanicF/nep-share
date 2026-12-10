@@ -2585,6 +2585,21 @@ func (rt *shareUserRuntime) deviceCount(userID int64) int {
 	return len(seen)
 }
 
+// runtimeUsed returns metered-but-unflushed traffic for a user, the same
+// figure shareUserView folds into TrafficUsed.
+func (rt *shareUserRuntime) runtimeUsed(userID int64) (int64, bool) {
+	if rt == nil {
+		return 0, false
+	}
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	state := rt.users[userID]
+	if state == nil {
+		return 0, false
+	}
+	return state.persistedUsed + state.pending.Load(), true
+}
+
 // shareStaleSessionRetention bounds how long an idle share session stays
 // in the database. Sessions untouched for longer are deleted (database row
 // and in-memory entry); the upstream token is not logged out, it is simply

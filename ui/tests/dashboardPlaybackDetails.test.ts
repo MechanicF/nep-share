@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import DashboardView from '@/views/DashboardView.vue'
 import ShareUsersView from '@/views/ShareUsersView.vue'
 
-const { list, liveSessions } = vi.hoisted(() => ({ list: vi.fn(), liveSessions: vi.fn() }))
+const { list, listPage, liveSessions } = vi.hoisted(() => ({ list: vi.fn(), listPage: vi.fn(), liveSessions: vi.fn() }))
 
 vi.mock('@/api', async importOriginal => {
   const api = await importOriginal<typeof import('@/api')>()
@@ -16,7 +16,7 @@ vi.mock('@/api', async importOriginal => {
       insights: vi.fn(async () => null),
       trends: vi.fn(async () => null),
     },
-    shareApi: { ...api.shareApi, list, liveSessions },
+    shareApi: { ...api.shareApi, list, listPage, liveSessions },
     sitesApi: { ...api.sitesApi, list: vi.fn(async () => []) },
     danmakuApi: { ...api.danmakuApi, list: vi.fn(async () => []) },
   }
@@ -28,6 +28,19 @@ describe('仪表盘用户播放详情', () => {
       id: 7, username: '小王', sites: [], status: 'active', session_count: 1,
       last_watched_at: '2026-11-28T09:02:00Z',
     }])
+    listPage.mockResolvedValue({
+      users: [{
+        id: 7, username: '小王', sites: [], status: 'active', session_count: 1,
+        last_watched_at: '2026-11-28T09:02:00Z',
+      }],
+      total: 1,
+      page: 1,
+      limit: 50,
+      counts: { all: 1, active: 1, disabled: 0, expired: 0, quota: 0 },
+      online: 1,
+      traffic_used: 0,
+      has_admin_owner: false,
+    })
     liveSessions.mockResolvedValue([{
       session_id: 'test-session', share_user_id: 7, username: '小王',
       playing: true, now_playing_title: '三体 S01E03',

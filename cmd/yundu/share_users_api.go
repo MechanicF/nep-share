@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -412,6 +413,22 @@ func (a *App) saveShareUser(id int64, input ShareUserInput) (int64, error) {
 	return id, nil
 }
 
+// shareUserStatusValue computes the list status from stored fields, using the
+// same rules as shareUserView. used is the effective traffic: the stored
+// value raised by unflushed runtime metering.
+func (a *App) shareUserStatusValue(enabled bool, expiresAt string, quota, used int64) string {
+	switch {
+	case !enabled:
+		return "disabled"
+	case expiresAt != "" && !time.Now().Before(a.db.shareExpiryTime(expiresAt)):
+		return "expired"
+	case quota > 0 && used >= quota:
+		return "quota"
+	default:
+		return "active"
+	}
+}
+
 func (a *App) shareUserView(item *storedShareUser, includeSecrets bool, origin string) ShareUser {
 	view := item.ShareUser
 	lastWatchedMS := item.lastWatchedMS
@@ -438,15 +455,7 @@ func (a *App) shareUserView(item *storedShareUser, includeSecrets bool, origin s
 			view.NextResetAt = next.Format("2006-01-02")
 		}
 	}
-	view.Status = "active"
-	switch {
-	case !view.Enabled:
-		view.Status = "disabled"
-	case view.ExpiresAt != "" && !time.Now().Before(a.db.shareExpiryTime(view.ExpiresAt)):
-		view.Status = "expired"
-	case view.TrafficQuota > 0 && view.TrafficUsed >= view.TrafficQuota:
-		view.Status = "quota"
-	}
+	view.Status = a.shareUserStatusValue(view.Enabled, view.ExpiresAt, view.TrafficQuota, view.TrafficUsed)
 	if includeSecrets {
 		if password, err := decryptSiteAccountSecret(item.passwordCiphertext); err == nil {
 			view.Password = password
@@ -645,6 +654,20 @@ func (a *App) handleShareUsers(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet:
+		params, err := parseShareUserListQuery(r.URL.Query())
+		if err != nil {
+			a.jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if params.paged {
+			resp, err := a.listShareUsersPage(r, params)
+			if err != nil {
+				a.jsonErr(w, http.StatusInternalServerError, "分享账号读取失败")
+				return
+			}
+			a.jsonOK(w, resp)
+			return
+		}
 		ids, err := a.db.listShareUserIDs()
 		if err != nil {
 			a.jsonErr(w, http.StatusInternalServerError, "分享账号读取失败")
@@ -686,6 +709,291 @@ func (a *App) handleShareUsers(w http.ResponseWriter, r *http.Request) {
 	default:
 		a.jsonErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// ShareUserListCounts carries per-status totals over all share users. They
+// are computed over the full table, not the current page, so the filter tabs
+// keep their numbers while the list itself is paged.
+type ShareUserListCounts struct {
+	All      int `json:"all"`
+	Active   int `json:"active"`
+	Disabled int `json:"disabled"`
+	Expired  int `json:"expired"`
+	Quota    int `json:"quota"`
+}
+
+// ShareUserListResponse is the paged envelope for GET /api/share-users.
+// Requests without pagination parameters still get the legacy bare array,
+// so older callers (e.g. the dashboard) keep working unchanged.
+type ShareUserListResponse struct {
+	Users         []ShareUser         `json:"users"`
+	Total         int                 `json:"total"`
+	Page          int                 `json:"page"`
+	Limit         int                 `json:"limit"`
+	Counts        ShareUserListCounts `json:"counts"`
+	Online        int                 `json:"online"`
+	TrafficUsed   int64               `json:"traffic_used"`
+	HasAdminOwner bool                `json:"has_admin_owner"`
+}
+
+const (
+	shareUserListDefaultLimit = 50
+	shareUserListMaxLimit     = 200
+)
+
+var errInvalidShareUserListStatus = errors.New("invalid status filter")
+
+type shareUserListQuery struct {
+	paged  bool
+	all    bool
+	page   int
+	limit  int
+	q      string
+	status string
+}
+
+// parseShareUserListQuery reads pagination parameters. A request is paged
+// when it carries page, limit, q or status; limit=all returns the whole
+// list as an envelope instead of the legacy bare array.
+func parseShareUserListQuery(values url.Values) (shareUserListQuery, error) {
+	params := shareUserListQuery{page: 1, limit: shareUserListDefaultLimit}
+	if values.Get("limit") == "all" {
+		params.paged = true
+		params.all = true
+		return params, nil
+	}
+	params.paged = values.Has("page") || values.Has("limit") || values.Has("q") || values.Has("status")
+	if !params.paged {
+		return params, nil
+	}
+	if raw := values.Get("page"); raw != "" {
+		page, err := strconv.Atoi(raw)
+		if err != nil || page < 1 {
+			page = 1
+		}
+		params.page = page
+	}
+	if raw := values.Get("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 {
+			limit = shareUserListDefaultLimit
+		} else if limit > shareUserListMaxLimit {
+			limit = shareUserListMaxLimit
+		}
+		params.limit = limit
+	}
+	params.q = strings.TrimSpace(values.Get("q"))
+	if len([]rune(params.q)) > 100 {
+		params.q = string([]rune(params.q)[:100])
+	}
+	params.status = strings.TrimSpace(values.Get("status"))
+	switch params.status {
+	case "", "all", "active", "disabled", "expired", "quota":
+	default:
+		return params, errInvalidShareUserListStatus
+	}
+	return params, nil
+}
+
+type shareUserListRow struct {
+	id          int64
+	username    string
+	routePrefix string
+	note        string
+	enabled     bool
+	isAdmin     bool
+	expiresAt   string
+	quota       int64
+	used        int64
+}
+
+// listShareUserListRows returns the light columns needed for server-side
+// filtering, in list order, with a single query.
+func (d *DB) listShareUserListRows() ([]shareUserListRow, error) {
+	rows, err := d.db.Query(`SELECT id, username, route_prefix, note, enabled, is_admin, expires_at, traffic_quota, traffic_used FROM share_users ORDER BY is_admin DESC, sort_order ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]shareUserListRow, 0)
+	for rows.Next() {
+		var item shareUserListRow
+		var enabled, isAdmin int
+		if err := rows.Scan(&item.id, &item.username, &item.routePrefix, &item.note, &enabled, &isAdmin, &item.expiresAt, &item.quota, &item.used); err != nil {
+			return nil, err
+		}
+		item.enabled = enabled != 0
+		item.isAdmin = isAdmin != 0
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+// shareUserSiteNames maps each share user to its site names, for search.
+func (d *DB) shareUserSiteNames() (map[int64][]string, error) {
+	rows, err := d.db.Query(`SELECT a.share_user_id, s.name FROM share_user_sites a JOIN sites s ON s.id=a.site_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[int64][]string)
+	for rows.Next() {
+		var userID int64
+		var name string
+		if err := rows.Scan(&userID, &name); err != nil {
+			return nil, err
+		}
+		result[userID] = append(result[userID], name)
+	}
+	return result, rows.Err()
+}
+
+type shareUserSessionDevice struct {
+	userID    int64
+	deviceID  string
+	tokenHash string
+}
+
+// listShareUserSessionDevices returns one row per stored session, for the
+// online-device total. Deduplication follows deviceCount: a device ID wins,
+// otherwise the token hash identifies the device.
+func (d *DB) listShareUserSessionDevices() ([]shareUserSessionDevice, error) {
+	rows, err := d.db.Query(`SELECT share_user_id, COALESCE(device_id, ''), token_hash FROM share_user_sessions`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]shareUserSessionDevice, 0)
+	for rows.Next() {
+		var item shareUserSessionDevice
+		if err := rows.Scan(&item.userID, &item.deviceID, &item.tokenHash); err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func countShareUserDevices(devices []shareUserSessionDevice) int {
+	seen := make(map[int64]map[string]struct{})
+	for _, device := range devices {
+		key := "t:" + device.tokenHash
+		if device.deviceID != "" {
+			key = "d:" + device.deviceID
+		}
+		byUser := seen[device.userID]
+		if byUser == nil {
+			byUser = make(map[string]struct{})
+			seen[device.userID] = byUser
+		}
+		byUser[key] = struct{}{}
+	}
+	total := 0
+	for _, byUser := range seen {
+		total += len(byUser)
+	}
+	return total
+}
+
+func matchShareUserQuery(row shareUserListRow, siteNames []string, q string) bool {
+	if strings.Contains(strings.ToLower(row.username), q) ||
+		strings.Contains(strings.ToLower(row.note), q) ||
+		strings.Contains(strings.ToLower(row.routePrefix), q) {
+		return true
+	}
+	for _, name := range siteNames {
+		if strings.Contains(strings.ToLower(name), q) {
+			return true
+		}
+	}
+	return false
+}
+
+// listShareUsersPage serves one page of the share-user list. Filtering
+// (search + status) and the totals are computed server-side from three cheap
+// queries; only the page's users are expanded into full views.
+func (a *App) listShareUsersPage(r *http.Request, params shareUserListQuery) (*ShareUserListResponse, error) {
+	rows, err := a.db.listShareUserListRows()
+	if err != nil {
+		return nil, err
+	}
+	siteNames, err := a.db.shareUserSiteNames()
+	if err != nil {
+		return nil, err
+	}
+	devices, err := a.db.listShareUserSessionDevices()
+	if err != nil {
+		return nil, err
+	}
+	origin := a.shareTextOrigin(r)
+	resp := &ShareUserListResponse{
+		Users: []ShareUser{},
+		Page:  params.page,
+		Limit: params.limit,
+	}
+	q := strings.ToLower(params.q)
+	filtered := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		used := row.used
+		if a.pm != nil && a.pm.shares != nil {
+			if runtimeUsed, ok := a.pm.shares.runtimeUsed(row.id); ok && runtimeUsed > used {
+				used = runtimeUsed
+			}
+		}
+		status := a.shareUserStatusValue(row.enabled, row.expiresAt, row.quota, used)
+		resp.Counts.All++
+		switch status {
+		case "active":
+			resp.Counts.Active++
+		case "disabled":
+			resp.Counts.Disabled++
+		case "expired":
+			resp.Counts.Expired++
+		case "quota":
+			resp.Counts.Quota++
+		}
+		resp.TrafficUsed += used
+		if row.isAdmin {
+			resp.HasAdminOwner = true
+		}
+		if params.status != "" && params.status != "all" && status != params.status {
+			continue
+		}
+		if q != "" && !matchShareUserQuery(row, siteNames[row.id], q) {
+			continue
+		}
+		filtered = append(filtered, row.id)
+	}
+	resp.Online = countShareUserDevices(devices)
+	resp.Total = len(filtered)
+	if params.all {
+		resp.Page = 1
+		resp.Limit = len(filtered)
+		for _, id := range filtered {
+			item, err := a.db.getShareUser(id)
+			if err != nil {
+				continue
+			}
+			resp.Users = append(resp.Users, a.shareUserView(item, true, origin))
+		}
+		return resp, nil
+	}
+	start := (params.page - 1) * params.limit
+	if start >= len(filtered) {
+		return resp, nil
+	}
+	end := start + params.limit
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	for _, id := range filtered[start:end] {
+		item, err := a.db.getShareUser(id)
+		if err != nil {
+			continue
+		}
+		resp.Users = append(resp.Users, a.shareUserView(item, true, origin))
+	}
+	return resp, nil
 }
 
 var errInvalidShareUserOrder = errors.New("invalid share user order")
