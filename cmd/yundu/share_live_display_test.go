@@ -172,16 +172,27 @@ func TestPlaybackTitlePositionOnlyProgressBorrowsCurrent(t *testing.T) {
 	report.identity.playID = "rotated-play-id"
 	report.at = now
 	rt.trackPlaybackTitle(context.Background(), inst, "tok", entry, report, "", now)
+	// The title lookup runs in a goroutine spawned above and writes
+	// current.metadata under rt.mu; read the shared title state under the
+	// same lock so -race does not flag the unsynchronized access.
+	// (len(playbackTitleSlots) polling below is not a happens-before edge.)
+	rt.mu.RLock()
 	act := rt.activity["tok"]
-	if act.mediaTitle.current == nil || act.mediaTitle.current.positionSeconds == nil || *act.mediaTitle.current.positionSeconds != 600 {
-		t.Fatalf("position-only progress did not update current title: %+v", act.mediaTitle.current)
+	positionOK := act.mediaTitle.current != nil && act.mediaTitle.current.positionSeconds != nil && *act.mediaTitle.current.positionSeconds == 600
+	current := act.mediaTitle.current
+	rt.mu.RUnlock()
+	if !positionOK {
+		t.Fatalf("position-only progress did not update current title: %+v", current)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for len(rt.playbackTitleSlots) > 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if got := act.mediaTitle.current.metadata.title; got != "三体 S01E04" {
-		t.Fatalf("title lookup did not apply: %q", got)
+	rt.mu.RLock()
+	title := act.mediaTitle.current.metadata.title
+	rt.mu.RUnlock()
+	if title != "三体 S01E04" {
+		t.Fatalf("title lookup did not apply: %q", title)
 	}
 }
 
