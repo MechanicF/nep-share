@@ -86,6 +86,7 @@ export interface LiveShareSession {
   created_at?: string
   last_seen_at: string
   last_playback_at?: string
+  playing_since?: string
 }
 
 export interface ShareSelfEdgeIPAlert {

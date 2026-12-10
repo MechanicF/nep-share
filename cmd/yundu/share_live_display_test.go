@@ -213,3 +213,86 @@ func TestRecordExternalTrafficDropKeepsStaleNode(t *testing.T) {
 		t.Fatal("matching report did not refresh the node timestamp")
 	}
 }
+
+// TestMarkMasterPlaybackDoesNotStampNodeName is the regression test for
+// the reported bug: a session whose playback was only ever marked on
+// Master must not claim a node name on the dashboard. The master name
+// is a guess, not a confirmed observation, so the row shows no node.
+func TestMarkMasterPlaybackDoesNotStampNodeName(t *testing.T) {
+	rt := newShareUserRuntime(nil, nil)
+	hash := shareTokenHash("tok-master-1")
+	rt.markMasterPlayback(hash, "通用线路")
+	act := rt.activity[hash]
+	if act == nil || !act.playing {
+		t.Fatal("master playback did not mark the session playing")
+	}
+	if act.lastNodeName != "" {
+		t.Fatalf("master playback stamped node name %q", act.lastNodeName)
+	}
+	if name, ok := act.freshNodeName(time.Now()); ok {
+		t.Fatalf("fresh node name %q from an unconfirmed master mark", name)
+	}
+	if act.playingSince.IsZero() {
+		t.Fatal("master playback did not stamp playingSince")
+	}
+}
+
+// TestPlayingSinceOnlyMovesOnTransition: progress heartbeats and seeks
+// must not move the episode start; only the false->true transition of
+// playing does, so the dashboard elapsed time counts from the real start.
+func TestPlayingSinceOnlyMovesOnTransition(t *testing.T) {
+	act := &shareSessionActivity{}
+	start := time.Now().Add(-90 * time.Second)
+	act.markPlayingStarted(start)
+	if !act.playingSince.Equal(start) {
+		t.Fatalf("playingSince = %v, want %v", act.playingSince, start)
+	}
+	act.markPlayingStarted(time.Now())
+	if !act.playingSince.Equal(start) {
+		t.Fatalf("second mark moved playingSince to %v, want %v", act.playingSince, start)
+	}
+}
+
+// TestLivePlayingSinceAndBlankMasterNode: end-to-end dashboard view for a
+// session that only ever played via Master: no node name is shown, and
+// playing_since is present so the dashboard can show elapsed time
+// instead of the media position.
+func TestLivePlayingSinceAndBlankMasterNode(t *testing.T) {
+	app := newTestApp(t)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users/AuthenticateByName":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"AccessToken":"upstream-token-1","User":{"Id":"real-user","Name":"real-user"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer origin.Close()
+	site, base := startShareTestSite(t, app, origin.URL)
+	_ = createShareUserForTest(t, app, site.ID, 0)
+	if resp, body := doShareLogin(t, base, "friend", "friend-pass"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status=%d body=%s", resp.StatusCode, body)
+	}
+	var tokenHash string
+	for hash := range app.pm.shares.sessions {
+		tokenHash = hash
+	}
+	if tokenHash == "" {
+		t.Fatal("no session after login")
+	}
+	app.pm.shares.markMasterPlayback(tokenHash, "通用线路")
+	view := liveDisplayLiveView(t, app)
+	if !view.Playing {
+		t.Fatalf("session not playing after markMasterPlayback: %+v", view)
+	}
+	if view.NodeName != "" {
+		t.Fatalf("unconfirmed master playback shows node name %q", view.NodeName)
+	}
+	if view.PlayingSince == "" {
+		t.Fatalf("playing_since empty on a playing session: %+v", view)
+	}
+	if parsed, err := time.Parse("2006-01-02 15:04:05", view.PlayingSince); err != nil || time.Since(parsed) > time.Minute {
+		t.Fatalf("playing_since = %q, err=%v", view.PlayingSince, err)
+	}
+}

@@ -86,6 +86,21 @@ onBeforeUnmount(() => {
 watch([range, siteId], loadTrend)
 
 const rate = (bps: number) => formatBytes(bps) + '/s'
+// Elapsed wall time since the current watching episode started
+// (backend playing_since, UTC "2006-01-02 15:04:05"). Null when the
+// start was not observed; the template then falls back to the media
+// position. Seeks never move this value.
+function liveElapsedSeconds(s: LiveShareSession): number | null {
+  if (!s.playing_since) return null
+  const parsed = Date.parse(s.playing_since.includes('T') ? s.playing_since : s.playing_since.replace(' ', 'T') + 'Z')
+  if (!Number.isFinite(parsed)) return null
+  return Math.max(0, Math.floor((Date.now() - parsed) / 1000))
+}
+function liveElapsedText(s: LiveShareSession): string | null {
+  const seconds = liveElapsedSeconds(s)
+  if (seconds == null) return null
+  return playbackTime(seconds) + (s.now_playing_duration_seconds ? ` / ${playbackTime(s.now_playing_duration_seconds)}` : '')
+}
 function playbackTime(seconds: number): string {
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor(seconds / 60) % 60
@@ -234,9 +249,12 @@ const maxRequests = computed(() => Math.max(1, ...(insights.value?.hourly_reques
                   </RouterLink>
                   <span class="live-device">{{ s.device_name || '未知设备' }}</span>
                 </div>
-                <div v-if="s.playing && (s.now_playing_title || s.now_playing_position_seconds != null)" class="live-media">
+                <div v-if="s.playing && (s.now_playing_title || s.now_playing_position_seconds != null || s.playing_since)" class="live-media">
                   <span v-if="s.now_playing_title" class="live-media-title" :title="s.now_playing_title">{{ s.now_playing_title }}</span>
-                  <span v-if="s.now_playing_position_seconds != null" class="live-media-time num">
+                  <span v-if="liveElapsedText(s)" class="live-media-time num">
+                    {{ liveElapsedText(s) }}
+                  </span>
+                  <span v-else-if="s.now_playing_position_seconds != null" class="live-media-time num">
                     {{ playbackTime(s.now_playing_position_seconds) }}{{ s.now_playing_duration_seconds ? ` / ${playbackTime(s.now_playing_duration_seconds)}` : '' }}
                   </span>
                 </div>

@@ -219,18 +219,23 @@ func shortShareTokenHash(tokenHash string) string {
 }
 
 type shareSessionActivity struct {
-	activeStreams  int
-	playing        bool
-	lastPlaybackAt time.Time
-	pausedSince    time.Time
-	lastNodeID     int64
-	hasNode        bool
-	lastNodeName   string
-	lastNodeAt     time.Time
-	draining       bool
-	drainingSince  time.Time
-	mediaTitle     sharePlaybackTitleState
-	rate           shareSessionRateTracker
+	activeStreams int
+	playing       bool
+	// playingSince marks the start of the current watching episode
+	// (wall clock). The dashboard shows elapsed time from here, not
+	// the media position: seeks must not move it. Stamped once on the
+	// false->true transition of playing, cleared on stop.
+	playingSince                 time.Time
+	lastPlaybackAt               time.Time
+	pausedSince                  time.Time
+	lastNodeID                   int64
+	hasNode                      bool
+	lastNodeName                 string
+	lastNodeAt                   time.Time
+	draining                     bool
+	drainingSince                time.Time
+	mediaTitle                   sharePlaybackTitleState
+	rate                         shareSessionRateTracker
 	edgeFullRequests             int
 	edgeFullStops                int
 	edgeFullIdle                 chan struct{}
@@ -266,6 +271,20 @@ func (a *shareSessionActivity) freshNodeName(now time.Time) (string, bool) {
 		return "", false
 	}
 	return a.lastNodeName, true
+}
+
+// markPlayingStarted flips playing on and stamps the episode start once.
+// Progress heartbeats and seeks call this repeatedly; only the
+// false->true transition moves playingSince, so the dashboard elapsed
+// time keeps counting from the real start.
+func (a *shareSessionActivity) markPlayingStarted(now time.Time) {
+	if a == nil {
+		return
+	}
+	if !a.playing {
+		a.playingSince = now
+	}
+	a.playing = true
 }
 
 // isConsumingConcurrencySlot reports whether this session should count toward
@@ -1193,7 +1212,6 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 	if !isStart && !isProgress && !isStopped && !isMedia {
 		return noop, false, 0, ""
 	}
-	masterName := rt.masterNodeName()
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -1236,7 +1254,7 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 		rt.activity[tokenHash] = act
 	}
 	if isStart || isProgress {
-		act.playing = true
+		act.markPlayingStarted(now)
 		act.lastPlaybackAt = now
 		if site.MainVideoStreamMode == mainVideoStreamModeDirect {
 			act.lastNodeName = directStreamNodeLabel
@@ -1262,10 +1280,13 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 		if site.MainVideoStreamMode == mainVideoStreamModeDirect {
 			act.lastNodeName = directStreamNodeLabel
 			act.lastNodeAt = now
-		} else if act.lastNodeName == "" {
-			act.lastNodeName = masterName
-			act.lastNodeAt = now
 		}
+		// No master-name fallback here: an empty lastNodeName means the
+		// node is unconfirmed, and stamping the master name as a guess
+		// is what made the dashboard claim sessions were on Master
+		// while their video actually flowed via an edge node. The name
+		// stays blank until an edge playback mark or a traffic batch
+		// confirms the node.
 	}
 	rt.mu.Unlock()
 	if !isMedia && !isStopped {
@@ -1295,6 +1316,7 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 					return
 				}
 				act.playing = false
+				act.playingSince = time.Time{}
 				act.pausedSince = time.Time{}
 				if act.activeStreams == 0 {
 					act.lastPlaybackAt = time.Time{}
@@ -1486,7 +1508,7 @@ func (rt *shareUserRuntime) markEdgePlayback(tokenHash string, nodeID int64, nod
 		act = &shareSessionActivity{}
 		rt.activity[tokenHash] = act
 	}
-	act.playing = true
+	act.markPlayingStarted(now)
 	act.lastPlaybackAt = now
 	act.lastNodeID = nodeID
 	act.hasNode = true
@@ -1509,15 +1531,19 @@ func (rt *shareUserRuntime) markMasterPlayback(tokenHash, masterName string) {
 		act = &shareSessionActivity{}
 		rt.activity[tokenHash] = act
 	}
-	act.playing = true
+	act.markPlayingStarted(now)
 	act.lastPlaybackAt = now
 	act.lastNodeID = 0
 	act.hasNode = true
-	if strings.TrimSpace(masterName) != "" {
-		act.lastNodeName = strings.TrimSpace(masterName)
-		act.lastNodeAt = now
-	}
+	// Deliberately do NOT stamp lastNodeName here. NodeID 0 only means
+	// this request was not offloaded to an edge node; it does not
+	// confirm the session's video is flowing via Master, and stamping
+	// the master name as a guess is what made the dashboard claim
+	// sessions were on Master ("通用线路") while their video actually
+	// flowed via an edge node. The name stays blank until an edge
+	// playback mark or a traffic batch confirms the node.
 	rt.mu.Unlock()
+	logShareLiveDebugf("markMasterPlayback: hash=%s master=%q (node name left blank, unconfirmed)", shortShareTokenHash(tokenHash), masterName)
 }
 
 func (rt *shareUserRuntime) activeWatchingSessionNode(tokenHash string, now time.Time) (int64, bool) {
@@ -2598,6 +2624,11 @@ type liveShareSessionView struct {
 	CurrentBytesPerSec        int64  `json:"current_bytes_per_sec,omitempty"`
 	Draining     bool   `json:"draining,omitempty"`
 	LastSeenAt   string `json:"last_seen_at"`
+	// PlayingSince is the start of the current watching episode
+	// (memory only, same "2006-01-02 15:04:05" UTC rendering as
+	// LastPlaybackAt). The dashboard shows elapsed wall time from here
+	// instead of the media position, so seeks do not move it.
+	PlayingSince string `json:"playing_since,omitempty"`
 	// LastPlaybackAt is the session's last observed playback time
 	// (memory only, same "2006-01-02 15:04:05" UTC rendering as
 	// LastSeenAt). The dashboard shows it instead of last_seen_at for
@@ -2672,9 +2703,9 @@ func (rt *shareUserRuntime) listSessions(userID int64) ([]shareStoredSession, er
 				// node for a playing session. Idle rows keep the
 				// stored-egress fallback below.
 				result[i].nodeNameStale = true
-			} else if result[i].Playing {
-				result[i].NodeName = masterName
 			}
+			// No Playing fallback to the master name here: an
+			// unconfirmed node is shown as unknown, never guessed.
 			if result[i].Playing && streamModes[i] != mainVideoStreamModeDirect {
 				result[i].CurrentBytesPerSec = act.rate.bytesPerSec(now)
 			}
@@ -2775,6 +2806,9 @@ func (rt *shareUserRuntime) listAllLiveSessions() ([]liveShareSessionView, error
 			if !act.lastPlaybackAt.IsZero() {
 				result[i].LastPlaybackAt = act.lastPlaybackAt.UTC().Format("2006-01-02 15:04:05")
 			}
+			if result[i].Playing && !act.playingSince.IsZero() {
+				result[i].PlayingSince = act.playingSince.UTC().Format("2006-01-02 15:04:05")
+			}
 			if current := act.mediaTitle.current; result[i].Playing && current != nil && now.Sub(act.mediaTitle.updatedAt) < sharePlayingIdleTimeout {
 				result[i].NowPlayingTitle = current.metadata.title
 				result[i].NowPlayingPositionSeconds = current.positionSeconds
@@ -2794,9 +2828,9 @@ func (rt *shareUserRuntime) listAllLiveSessions() ([]liveShareSessionView, error
 				// node for a playing session. Idle rows keep the
 				// stored-egress fallback below.
 				result[i].nodeNameStale = true
-			} else if result[i].Playing {
-				result[i].NodeName = masterName
 			}
+			// No Playing fallback to the master name here: an
+			// unconfirmed node is shown as unknown, never guessed.
 			if result[i].Playing && streamModes[i] != mainVideoStreamModeDirect {
 				result[i].CurrentBytesPerSec = act.rate.bytesPerSec(now)
 			}
