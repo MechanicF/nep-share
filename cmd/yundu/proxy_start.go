@@ -265,6 +265,9 @@ func (pm *ProxyManager) StartSite(site Site) error {
 						resp.Header.Set("X-Yundu-Direct-Cache", "MISS")
 					}
 				}
+				if !isEdgeRedirectStatus(resp.StatusCode) {
+					disableUpstreamProxyBufferingIfStreaming(resp)
+				}
 				return nil
 			}
 			if resp.Request != nil && pm.shares != nil {
@@ -599,9 +602,15 @@ func (pm *ProxyManager) StartSite(site Site) error {
 			if edgeFullResolved {
 				edgeFullSession.rewriteUpstreamToken(r)
 				edgeFullSession.rewriteUpstreamUserID(r)
+				if edgeFullSession.hasDivergedUpstreamToken() {
+					r = r.WithContext(withShareDivergedTokenPair(r.Context(), edgeFullSession.clientToken, edgeFullSession.upstreamToken))
+				}
 			} else {
-			pm.shares.applyUpstreamToken(r, shareSessionHash)
-			pm.shares.applyUpstreamUserID(r, shareSessionHash)
+				pm.shares.applyUpstreamToken(r, shareSessionHash)
+				pm.shares.applyUpstreamUserID(r, shareSessionHash)
+				if cTok, uTok, diverged := pm.shares.sessionDivergedTokenPair(shareSessionHash); diverged {
+					r = r.WithContext(withShareDivergedTokenPair(r.Context(), cTok, uTok))
+				}
 			}
 			if observe := pm.shares.preparePlaybackTitleReport(inst, shareSessionHash, r); observe != nil {
 				defer func() {

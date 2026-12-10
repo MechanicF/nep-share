@@ -1043,14 +1043,16 @@ func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http
 }
 
 func (t *redirectFollowTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	origReq := req
 	directFallback := mainVideoDirectFallbackTarget(req.Context())
+	_, divergedToken := shareDivergedTokenPairFromContext(req.Context())
 	if t.mainVideoDirect && directFallback != nil && req.Method == http.MethodGet {
 		req = req.Clone(req.Context())
 		req.Header.Set("Range", "bytes=0-1")
 	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
-		if t.mainVideoDirect && directFallback != nil {
+		if t.mainVideoDirect && directFallback != nil && !divergedToken {
 			if tracker := backendAddressTrackerFromContext(req.Context()); tracker != nil {
 				tracker.SetURL(directFallback)
 			}
@@ -1081,7 +1083,8 @@ func (t *redirectFollowTransport) RoundTrip(req *http.Request) (*http.Response, 
 				if parsedLoc, parseErr := url.Parse(rawLoc); parseErr == nil {
 					resolvedLoc := req.URL.ResolveReference(parsedLoc)
 					resolvedLoc.Scheme = strings.ToLower(resolvedLoc.Scheme)
-					if resolvedLoc.User == nil && (resolvedLoc.Scheme == "http" || resolvedLoc.Scheme == "https") && resolvedLoc.Host != "" {
+					if resolvedLoc.User == nil && (resolvedLoc.Scheme == "http" || resolvedLoc.Scheme == "https") && resolvedLoc.Host != "" &&
+						(!divergedToken || !strings.EqualFold(resolvedLoc.Host, req.URL.Host)) {
 						if tracker := backendAddressTrackerFromContext(req.Context()); tracker != nil {
 							tracker.SetURL(resolvedLoc)
 						}
@@ -1089,6 +1092,18 @@ func (t *redirectFollowTransport) RoundTrip(req *http.Request) (*http.Response, 
 					}
 				}
 			}
+		}
+		if divergedToken {
+			// A diverged-token share session cannot be redirected back to the
+			// origin with the client's stale token (origin would reject with 401).
+			// Re-issue with the client's original Range header and proxy directly.
+			if origReq != req && resp.StatusCode < http.StatusBadRequest {
+				if resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+				return t.base.RoundTrip(origReq)
+			}
+			return resp, nil
 		}
 		if tracker := backendAddressTrackerFromContext(req.Context()); tracker != nil {
 			tracker.SetURL(directFallback)

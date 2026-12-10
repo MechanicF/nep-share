@@ -421,8 +421,53 @@ func (rt *shareUserRuntime) applyUpstreamToken(r *http.Request, tokenHash string
 	}
 }
 
+type shareDivergedTokenPair struct {
+	clientToken   string
+	upstreamToken string
+}
+
+type shareDivergedTokenPairKey struct{}
+
+func withShareDivergedTokenPair(ctx context.Context, clientToken, upstreamToken string) context.Context {
+	if ctx == nil || clientToken == "" || upstreamToken == "" || clientToken == upstreamToken {
+		return ctx
+	}
+	return context.WithValue(ctx, shareDivergedTokenPairKey{}, shareDivergedTokenPair{
+		clientToken:   clientToken,
+		upstreamToken: upstreamToken,
+	})
+}
+
+func shareDivergedTokenPairFromContext(ctx context.Context) (shareDivergedTokenPair, bool) {
+	if ctx == nil {
+		return shareDivergedTokenPair{}, false
+	}
+	pair, ok := ctx.Value(shareDivergedTokenPairKey{}).(shareDivergedTokenPair)
+	if !ok || pair.clientToken == "" || pair.upstreamToken == "" || pair.clientToken == pair.upstreamToken {
+		return shareDivergedTokenPair{}, false
+	}
+	return pair, true
+}
+
+func (entry shareSessionEntry) hasDivergedUpstreamToken() bool {
+	return entry.clientToken != "" && entry.upstreamToken != "" && entry.clientToken != entry.upstreamToken
+}
+
+func (rt *shareUserRuntime) sessionDivergedTokenPair(tokenHash string) (string, string, bool) {
+	if rt == nil || tokenHash == "" {
+		return "", "", false
+	}
+	rt.mu.RLock()
+	entry, ok := rt.sessions[tokenHash]
+	rt.mu.RUnlock()
+	if !ok || !entry.hasDivergedUpstreamToken() {
+		return "", "", false
+	}
+	return entry.clientToken, entry.upstreamToken, true
+}
+
 func (entry shareSessionEntry) rewriteUpstreamToken(r *http.Request) {
-	if entry.clientToken == "" || entry.upstreamToken == "" || entry.clientToken == entry.upstreamToken {
+	if !entry.hasDivergedUpstreamToken() {
 		return
 	}
 	rewriteEmbyRequestToken(r, entry.clientToken, entry.upstreamToken)

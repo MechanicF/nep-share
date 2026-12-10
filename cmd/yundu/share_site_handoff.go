@@ -630,6 +630,7 @@ func (rt *shareUserRuntime) commitPersonalRouteSiteHandoff(ctx context.Context, 
 			act.playing = false
 			act.lastPlaybackAt = time.Time{}
 			act.mediaTitle = sharePlaybackTitleState{}
+			act.rate.reset()
 			act.hasNode = false
 			act.lastNodeID = 0
 			act.lastNodeName = ""
