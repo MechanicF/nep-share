@@ -1962,12 +1962,13 @@ func baseVersion(v string) string {
 	return v
 }
 
-// edgeUpgradeAvailable reports whether an online edge node should be flagged as
-// needing an upgrade. Only the base version is compared: a node on the upstream
-// base (e.g. v1.9.2) is not flagged when the panel is v1.9.2-nep.9, while a real
-// base-version difference (e.g. v1.9.2 vs v1.9.3) still flags an upgrade.
-func edgeUpgradeAvailable(online bool, agentVersion, masterVersion string) bool {
-	return online && agentVersion != "" && baseVersion(agentVersion) != baseVersion(masterVersion)
+// edgeUpgradeAvailable reports whether an edge node should be flagged as
+// needing an upgrade. Only enabled, online nodes are flagged. Only the base
+// version is compared: a node on the upstream base (e.g. v1.9.2) is not flagged
+// when the panel is v1.9.2-nep.9, while a real base-version difference
+// (e.g. v1.9.2 vs v1.9.3) still flags an upgrade.
+func edgeUpgradeAvailable(online, enabled bool, agentVersion, masterVersion string) bool {
+	return online && enabled && agentVersion != "" && baseVersion(agentVersion) != baseVersion(masterVersion)
 }
 
 func (a *App) buildEdgeNodeView(id int64, origin string, includeCommand bool) (EdgeNode, bool) {
@@ -2009,7 +2010,7 @@ func (a *App) buildEdgeNodeView(id int64, origin string, includeCommand bool) (E
 		Note:               state.note,
 		AgentVersion:       state.agentVersion,
 		MasterVersion:      appVersion,
-		UpgradeAvailable:   edgeUpgradeAvailable(online, state.agentVersion, appVersion),
+		UpgradeAvailable:   edgeUpgradeAvailable(online, state.enabled, state.agentVersion, appVersion),
 		UpgradeTarget:      state.upgradeTarget,
 		UpgradeStatus:      state.upgradeStatus,
 		Online:             online,
@@ -2563,6 +2564,10 @@ func (a *App) handleEdgeNodeByID(w http.ResponseWriter, r *http.Request) {
 		if target == "" {
 			target = appVersion
 		}
+		// Agent binaries only exist for upstream releases, so the upgrade
+		// target must be the base version: sending "v1.9.3-nep.14" would make
+		// the agent request a non-existent upstream release (SHA256SUMS 404).
+		target = baseVersion(target)
 		if !validEdgeReleaseVersion(target) {
 			a.jsonErr(w, http.StatusBadRequest, "目标版本号格式无效")
 			return

@@ -1244,3 +1244,63 @@ func TestEdgeNodeAlertMonitorTransitions(t *testing.T) {
 		t.Fatalf("expected deduplicated 100%% alert, got %v", msgs2)
 	}
 }
+
+// TestEdgeUpgradeTargetUsesBaseVersion covers the remote-upgrade target
+// normalization: agent binaries only exist for upstream releases, so a panel
+// "-nep.N" suffix must never be sent to the agent as its upgrade target.
+func TestEdgeUpgradeTargetUsesBaseVersion(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	db, err := openDB(dbPath)
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	defer db.Close()
+
+	pm := NewProxyManager(db, bytes.Repeat([]byte{0x37}, 32))
+	_, loopbackCIDR, _ := net.ParseCIDR("127.0.0.1/32")
+	pm.SetTrustedProxies([]*net.IPNet{loopbackCIDR})
+	edgeRT := newEdgeNodeRuntime(db, pm, nil)
+	pm.SetEdgeRuntime(edgeRT)
+	app := &App{db: db, dbPath: dbPath, pm: pm, trustedProxies: []*net.IPNet{loopbackCIDR}}
+
+	edgeRT.mu.Lock()
+	edgeRT.nodes[1] = &edgeNodeLiveState{
+		id:           1,
+		name:         "UpgradeTargetNode",
+		enabled:      true,
+		publicPort:   19090,
+		agentVersion: "v1.9.2",
+		lastSeen:     time.Now(),
+	}
+	edgeRT.mu.Unlock()
+
+	postUpgrade := func(body string) EdgeNode {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		app.handleEdgeNodeByID(rec, httptest.NewRequest(http.MethodPost, "/api/edge-nodes/1/upgrade", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("upgrade status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var view EdgeNode
+		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode upgrade response: %v", err)
+		}
+		return view
+	}
+
+	// An explicit "-nep.N" version from the panel must be stripped to base.
+	view := postUpgrade("\"version\":\"v1.9.3-nep.14\"")
+	if view.UpgradeTarget != "v1.9.3" {
+		t.Errorf("explicit version: upgrade_target=%q, want %q", view.UpgradeTarget, "v1.9.3")
+	}
+	// An empty version falls back to appVersion, also stripped to base.
+	view = postUpgrade("{}")
+	if want := baseVersion(appVersion); view.UpgradeTarget != want {
+		t.Errorf("default version: upgrade_target=%q, want %q", view.UpgradeTarget, want)
+	}
+	// A plain base version passes through unchanged.
+	view = postUpgrade("\"version\":\"v1.9.3\"")
+	if view.UpgradeTarget != "v1.9.3" {
+		t.Errorf("base version: upgrade_target=%q, want %q", view.UpgradeTarget, "v1.9.3")
+	}
+}

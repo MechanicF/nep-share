@@ -102,6 +102,13 @@ function latencyTone(ms: number): string {
   return 'bad'
 }
 
+// Agent binaries only exist for upstream releases, so the upgrade target
+// shown to the user (and sent to the backend) must be the base version
+// without the panel's "-nep.N" suffix.
+function masterBaseVersion(version: string | undefined): string {
+  return (version || '').split('-')[0]
+}
+
 function supportsRemoteUpgrade(version: string | undefined): boolean {
   const raw = (version || '').trim().replace(/^v/i, '')
   const parts = raw.split('.').map(n => Number.parseInt(n, 10))
@@ -116,7 +123,7 @@ function upgradeStatusInfo(node: EdgeNode): { text: string; tone: string } | nul
   const raw = (node.upgrade_status || '').trim()
   if (!raw) {
     if (node.online && node.upgrade_available && !supportsRemoteUpgrade(node.agent_version)) {
-      return { text: `当前从机为旧版 ${node.agent_version}，不支持远程自更新；请点击「安装命令」在从机重跑一次升级到 ${node.master_version || '最新版'}。`, tone: 'warn' }
+      return { text: `当前从机为旧版 ${node.agent_version}，不支持远程自更新；请点击「安装命令」在从机重跑一次升级到 ${masterBaseVersion(node.master_version) || '最新版'}。`, tone: 'warn' }
     }
     return null
   }
@@ -124,9 +131,9 @@ function upgradeStatusInfo(node: EdgeNode): { text: string; tone: string } | nul
     if (!supportsRemoteUpgrade(node.agent_version)) {
       return { text: `旧版从机（${node.agent_version || '未知版本'}）无法接收远程升级指令，请点击「安装命令」在从机重跑一次即可原地升级。`, tone: 'warn' }
     }
-    return { text: `已下发升级指令（${node.upgrade_target || node.master_version || '最新版'}），等待从机响应…`, tone: 'warn' }
+    return { text: `已下发升级指令（${node.upgrade_target || masterBaseVersion(node.master_version) || '最新版'}），等待从机响应…`, tone: 'warn' }
   }
-  if (raw === 'updating') return { text: `从机正在下载并校验 ${node.upgrade_target || node.master_version || '更新'}…`, tone: 'warn' }
+  if (raw === 'updating') return { text: `从机正在下载并校验 ${node.upgrade_target || masterBaseVersion(node.master_version) || '更新'}…`, tone: 'warn' }
   if (raw === 'restarting') return { text: '新版本已就绪，从机正在重启…', tone: 'good' }
   if (raw.startsWith('failed:')) return { text: `升级失败：${raw.slice(7).trim()}`, tone: 'bad' }
   return { text: raw, tone: 'warn' }
@@ -138,13 +145,13 @@ function isUpgradeBusy(node: EdgeNode): boolean {
 }
 
 function isNodeUpgradeable(node: EdgeNode): boolean {
-  return !node.is_master && !!(node.online && node.upgrade_available && supportsRemoteUpgrade(node.agent_version) && !isUpgradeBusy(node))
+  return !node.is_master && !!(node.enabled && node.online && node.upgrade_available && supportsRemoteUpgrade(node.agent_version) && !isUpgradeBusy(node))
 }
 
 const upgradeableNodes = computed(() => nodes.value.filter(isNodeUpgradeable))
 
 async function upgradeNode(node: EdgeNode) {
-  const target = node.master_version || '最新版本'
+  const target = masterBaseVersion(node.master_version) || '最新版本'
   if (
     !(await confirm({
       title: `远程升级「${node.name}」到 ${target}？`,
@@ -155,7 +162,7 @@ async function upgradeNode(node: EdgeNode) {
     return
   upgradingId.value = node.id
   try {
-    await edgeApi.upgrade(node.id, node.master_version || '')
+    await edgeApi.upgrade(node.id, masterBaseVersion(node.master_version))
     toast.success(`已向「${node.name}」下发升级指令`)
     await load(true)
   } catch (error) {
@@ -168,7 +175,7 @@ async function upgradeNode(node: EdgeNode) {
 async function upgradeAllNodes() {
   const targets = [...upgradeableNodes.value]
   if (!targets.length || upgradingAll.value) return
-  const targetVersion = targets[0]?.master_version || '最新版本'
+  const targetVersion = masterBaseVersion(targets[0]?.master_version) || '最新版本'
   const previewNames = targets
     .slice(0, 5)
     .map(n => n.name)
@@ -184,7 +191,7 @@ async function upgradeAllNodes() {
     return
   upgradingAll.value = true
   try {
-    const results = await Promise.allSettled(targets.map(n => edgeApi.upgrade(n.id, n.master_version || '')))
+    const results = await Promise.allSettled(targets.map(n => edgeApi.upgrade(n.id, masterBaseVersion(n.master_version))))
     const failedNames: string[] = []
     let succeeded = 0
     results.forEach((res, idx) => {
@@ -919,7 +926,7 @@ async function resetNodeCircuit(node: EdgeNode) {
               :disabled="upgradingAll"
               @click="upgradeNode(node)"
             >
-              <ArrowUpCircle />升级 {{ node.master_version }}
+              <ArrowUpCircle />升级 {{ masterBaseVersion(node.master_version) }}
             </UiButton>
             <UiButton size="sm" :disabled="!node.online" :title="node.online ? '三网单线程测速' : '从机离线'" @click="openSpeedtest(node.id)">
               <Activity />测速
