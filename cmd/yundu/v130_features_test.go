@@ -16,7 +16,11 @@ import (
 	"time"
 )
 
-func TestShareMultiAccountLoadBalanceAndFailover(t *testing.T) {
+// 代登已关闭（2026-12-08 决定）：服务端不再把分享账号凭据换成站点的
+// 源站账号，也就不再有“在多个源站账号间负载均衡/故障转移”这回事。
+// 登录原样透传给上游：上游看到谁就是谁，上游返回什么错误就原样返回
+// 什么错误，不会再悄悄换一个账号重试。
+func TestSharePassthroughLoginHasNoAccountFailover(t *testing.T) {
 	var mu sync.Mutex
 	var loginUsers []string
 	failAcc1Status := 0
@@ -82,7 +86,8 @@ func TestShareMultiAccountLoadBalanceAndFailover(t *testing.T) {
 	}
 	defer pm.GracefulShutdown(context.Background())
 
-	// Create share user with site_account_id = 0 (auto-balance)
+	// Create share user with site_account_id = 0 (auto-balance) — the
+	// auto-balance setting is now inert: there is no代登 to balance.
 	createRec := httptest.NewRecorder()
 	createBody := fmt.Sprintf(`{"username":"friend1","password":"pass1234","enabled":true,"sites":[{"site_id":%d,"site_account_id":0}]}`, site.ID)
 	app.handleShareUsers(createRec, httptest.NewRequest(http.MethodPost, "/api/share-users", strings.NewReader(createBody)))
@@ -91,8 +96,8 @@ func TestShareMultiAccountLoadBalanceAndFailover(t *testing.T) {
 	}
 
 	h, _ := pm.SiteHandler(site.ID)
-	doLogin := func(devID string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/emby/Users/AuthenticateByName", strings.NewReader(`{"Username":"friend1","Pw":"pass1234"}`))
+	doLogin := func(username, password, devID string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/emby/Users/AuthenticateByName", strings.NewReader(fmt.Sprintf(`{"Username":%q,"Pw":%q}`, username, password)))
 		req.RemoteAddr = "127.0.0.1:43000"
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Emby-Authorization", fmt.Sprintf(`MediaBrowser Client="Infuse", Device="TV-%s", DeviceId="%s", Version="8.0"`, devID, devID))
@@ -101,38 +106,48 @@ func TestShareMultiAccountLoadBalanceAndFailover(t *testing.T) {
 		return rec
 	}
 
-	// 1. Two logins should spread across both upstream accounts (least-active load balancing)
-	rec1 := doLogin("d1")
+	// 1. Two logins with the share credentials both reach upstream as the
+	// same username: no spreading across the site's source accounts.
+	rec1 := doLogin("friend1", "pass1234", "d1")
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("login 1 failed: %d %s", rec1.Code, rec1.Body.String())
 	}
-	rec2 := doLogin("d2")
+	rec2 := doLogin("friend1", "pass1234", "d2")
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("login 2 failed: %d %s", rec2.Code, rec2.Body.String())
 	}
 	mu.Lock()
 	firstTwo := append([]string(nil), loginUsers...)
 	mu.Unlock()
-	if len(firstTwo) != 2 || firstTwo[0] == firstTwo[1] {
-		t.Fatalf("expected logins to spread across upstream-1 and upstream-2, got %v", firstTwo)
+	if len(firstTwo) != 2 || firstTwo[0] != "friend1" || firstTwo[1] != "friend1" {
+		t.Fatalf("expected both logins to reach upstream as friend1, got %v", firstTwo)
+	}
+	if !strings.Contains(rec1.Body.String(), "tok-friend1-") || !strings.Contains(rec2.Body.String(), "tok-friend1-") {
+		t.Fatalf("expected passthrough tokens for friend1, got %s / %s", rec1.Body.String(), rec2.Body.String())
 	}
 
-	// 2. Simulate upstream-1 returning 429 rate-limit; login MUST failover seamlessly to upstream-2 with HTTP 200
+	// 2. Upstream-1 returning 429 is returned as-is: no silent failover to
+	// another source account.
 	mu.Lock()
 	failAcc1Status = http.StatusTooManyRequests
 	loginUsers = nil
 	mu.Unlock()
 
-	// Ensure upstream-1 is attempted first by pinning preferredAccount or checking failover on any 429
-	rec3 := doLogin("d3")
-	if rec3.Code != http.StatusOK {
-		t.Fatalf("failover login should return 200, got %d body=%s", rec3.Code, rec3.Body.String())
+	rec3 := doLogin("upstream-1", "pw1", "d3")
+	if rec3.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited login should return 429, got %d body=%s", rec3.Code, rec3.Body.String())
 	}
-	if rec3.Header().Get("X-Failed-Account") != "" {
-		t.Fatalf("failed attempt headers must not leak into successful failover response")
+	mu.Lock()
+	seen := append([]string(nil), loginUsers...)
+	mu.Unlock()
+	if len(seen) != 1 || seen[0] != "upstream-1" {
+		t.Fatalf("expected exactly one upstream login as upstream-1, got %v", seen)
 	}
-	if !strings.Contains(rec3.Body.String(), "upstream-2") {
-		t.Fatalf("expected failover login to succeed with upstream-2, got %s", rec3.Body.String())
+
+	// 3. The other source account still logs in directly when used.
+	rec4 := doLogin("upstream-2", "pw2", "d4")
+	if rec4.Code != http.StatusOK || !strings.Contains(rec4.Body.String(), "tok-upstream-2-") {
+		t.Fatalf("upstream-2 login = %d %s", rec4.Code, rec4.Body.String())
 	}
 }
 

@@ -1,3 +1,14 @@
+# Frontend build stage: the panel UI is embedded into the Go binary
+# (web/embed.go), so build it here instead of relying on committed build
+# artifacts in web/static/app. Node 22.16.0 matches the CI workflow.
+FROM node:22.16.0-alpine AS frontend
+
+WORKDIR /app/ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci
+COPY ui/ ./
+RUN npx vite build
+
 # Build stage
 FROM golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS builder
 
@@ -6,7 +17,10 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-ARG VERSION=v1.9.2
+# Overwrite the committed UI artifacts with the freshly built ones so a
+# stale web/static/app can never silently ship in the image.
+COPY --from=frontend /app/web/static/app ./web/static/app
+ARG VERSION=v1.9.2-nep.13
 RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -X main.appVersion=${VERSION}" -o meridian ./cmd/yundu
 
 # Runtime stage

@@ -217,7 +217,7 @@ func dynamicProfilesCatalog() []DynamicProfile {
 				AllowedSchemes:             []string{"http", "https"},
 				AllowedPorts:               []int{},
 				AllowAnyPort:               true,
-				MaxRedirects:               0,
+				MaxRedirects:               10,
 				MaxAuthorities:             4096,
 				MaxActiveCapabilities:      65536,
 				MaxURLsPerResponse:         0,

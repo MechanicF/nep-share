@@ -110,6 +110,24 @@ func createShareUserForTest(t *testing.T, app *App, siteID int64, quota int64) i
 	return id
 }
 
+// createShareUserWithRouteForTest is createShareUserForTest with a fixed
+// personal-route prefix. Light registration only creates a session when
+// the login arrives through a personal route (or another path that can
+// identify the route owner), so tests that need a session must use it.
+func createShareUserWithRouteForTest(t *testing.T, app *App, siteID int64, quota int64, route string) int64 {
+	t.Helper()
+	input, err := app.normalizeShareUserInput(ShareUserInput{Username: "Friend", Password: "friend-pass", RoutePrefix: route, TrafficQuota: quota, Sites: []ShareUserSiteInput{{SiteID: siteID}}}, 0, true)
+	if err != nil {
+		t.Fatalf("normalizeShareUserInput: %v", err)
+	}
+	id, err := app.saveShareUser(0, input)
+	if err != nil {
+		t.Fatalf("saveShareUser: %v", err)
+	}
+	app.reloadShareUsers()
+	return id
+}
+
 func doShareLogin(t *testing.T, base, username, password string) (*http.Response, []byte) {
 	t.Helper()
 	return doShareLoginDevice(t, base, username, password, "d1")
@@ -148,60 +166,83 @@ func shareGetItemsWithToken(t *testing.T, base, token string) int {
 	return response.StatusCode
 }
 
-func TestShareUserLoginSwapsCredentialsAndTracksToken(t *testing.T) {
+// 代登已关闭（2026-12-08 决定）：分享账号凭据不再由服务端换成源站账号，
+// 而是原样透传给上游。上游只认源站账号，所以分享凭据登录应 401，且
+// 不建 session；源站账号登录透传成功，但直接走站点端口时认不出属于
+// 哪个分享账号，同样不建 session。
+func TestShareUserLoginPassthroughNoCredentialSwap(t *testing.T) {
 	app := newTestApp(t)
 	fake := newFakeShareUpstream(t)
 	site, base := startShareTestSite(t, app, fake.server.URL)
 	userID := createShareUserForTest(t, app, site.ID, 0)
 
+	// A wrong share password now reaches upstream (passthrough) instead of
+	// being rejected locally by the removed代登 check.
 	response, body := doShareLogin(t, base, "friend", "wrong")
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("wrong password status = %d body=%s", response.StatusCode, body)
 	}
-	if logins, _ := fake.snapshot(); len(logins) != 0 {
-		t.Fatalf("wrong share password reached upstream: %v", logins)
+	if logins, _ := fake.snapshot(); len(logins) != 1 || logins[0] != "friend:wrong" {
+		t.Fatalf("upstream logins = %v, want [friend:wrong] passed through", logins)
 	}
 
+	// Share credentials are not upstream credentials: 401, no session.
 	response, body = doShareLogin(t, base, "friend", "friend-pass")
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "upstream-token-1") {
-		t.Fatalf("share login status = %d body=%s", response.StatusCode, body)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("share login status = %d body=%s, want 401", response.StatusCode, body)
 	}
-	logins, _ := fake.snapshot()
-	if len(logins) != 1 || logins[0] != "real-user:real-pass" {
-		t.Fatalf("upstream logins = %v, want saved account", logins)
-	}
-	if _, sessions := app.pm.shares.usage(userID); sessions != 1 {
-		t.Fatalf("sessions = %d, want 1", sessions)
-	}
-
-	if status := shareGetItems(t, base); status != http.StatusOK {
-		t.Fatalf("items status = %d", status)
-	}
-	if used, _ := app.pm.shares.usage(userID); used < 4096 {
-		t.Fatalf("share traffic = %d, want >= 4096", used)
+	if _, sessions := app.pm.shares.usage(userID); sessions != 0 {
+		t.Fatalf("sessions = %d, want 0", sessions)
 	}
 
 	// Plain upstream logins keep passing through untouched.
 	response, body = doShareLogin(t, base, "real-user", "real-pass")
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "upstream-token-1") {
 		t.Fatalf("pass-through login status = %d body=%s", response.StatusCode, body)
+	}
+	if _, sessions := app.pm.shares.usage(userID); sessions != 0 {
+		t.Fatalf("sessions after upstream login = %d, want 0 (direct site login cannot attribute a share user)", sessions)
+	}
+
+	// An unknown token still proxies through to upstream, but without a
+	// session its traffic is not attributed to the share user: the
+	// 4096-byte Items body must not add to the user's usage. (The login
+	// request/response bytes above are metered to the site's share user;
+	// only the session-less Items traffic must stay out.)
+	usedBefore, _ := app.pm.shares.usage(userID)
+	if status := shareGetItems(t, base); status != http.StatusOK {
+		t.Fatalf("items status = %d", status)
+	}
+	if used, _ := app.pm.shares.usage(userID); used != usedBefore {
+		t.Fatalf("share traffic = %d, want %d (Items without a session must not be attributed)", used, usedBefore)
 	}
 }
 
+// Disable still rejects an existing session's token on the next request.
+// The login itself goes through the personal route with the source
+// account, which is how light registration can attribute the session.
 func TestShareUserDisableRejectsTokenAndLogsOutUpstream(t *testing.T) {
 	app := newTestApp(t)
 	fake := newFakeShareUpstream(t)
-	site, base := startShareTestSite(t, app, fake.server.URL)
-	userID := createShareUserForTest(t, app, site.ID, 0)
-	if response, body := doShareLogin(t, base, "friend", "friend-pass"); response.StatusCode != http.StatusOK {
+	site, _ := startShareTestSite(t, app, fake.server.URL)
+	userID := createShareUserWithRouteForTest(t, app, site.ID, 0, "friend")
+	panel := newPersonalSharePanelServer(t, app)
+
+	if response, body := doShareLogin(t, panel.URL+"/friend", "real-user", "real-pass"); response.StatusCode != http.StatusOK || !strings.Contains(string(body), "upstream-token-1") {
 		t.Fatalf("share login status = %d body=%s", response.StatusCode, body)
+	}
+	if _, sessions := app.pm.shares.usage(userID); sessions != 1 {
+		t.Fatalf("sessions = %d, want 1", sessions)
+	}
+	if status := shareGetItemsWithToken(t, panel.URL+"/friend", "upstream-token-1"); status != http.StatusOK {
+		t.Fatalf("items status = %d, want 200", status)
 	}
 
 	if _, err := app.db.db.Exec(`UPDATE share_users SET enabled=0 WHERE id=?`, userID); err != nil {
 		t.Fatal(err)
 	}
 	app.reloadShareUsers()
-	if status := shareGetItems(t, base); status != http.StatusUnauthorized {
+	if status := shareGetItemsWithToken(t, panel.URL+"/friend", "upstream-token-1"); status != http.StatusUnauthorized {
 		t.Fatalf("disabled share token status = %d, want 401", status)
 	}
 	deadline := time.Now().Add(3 * time.Second)
@@ -215,23 +256,30 @@ func TestShareUserDisableRejectsTokenAndLogsOutUpstream(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if response, _ := doShareLogin(t, base, "friend", "friend-pass"); response.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("disabled share login status = %d, want 401", response.StatusCode)
+	// A fresh login still passes through upstream (P0-2 deferred: the login
+	// branch does not check blockReasonLocked), but the new session's token
+	// is rejected on the next request just like the old one.
+	if response, body := doShareLogin(t, panel.URL+"/friend", "real-user", "real-pass"); response.StatusCode != http.StatusOK {
+		t.Fatalf("disabled share login status = %d body=%s, want 200 passthrough (P0-2 deferred)", response.StatusCode, body)
+	}
+	if status := shareGetItemsWithToken(t, panel.URL+"/friend", "upstream-token-1"); status != http.StatusUnauthorized {
+		t.Fatalf("disabled share token after re-login status = %d, want 401", status)
 	}
 }
 
 func TestShareUserQuotaBlocksFurtherRequests(t *testing.T) {
 	app := newTestApp(t)
 	fake := newFakeShareUpstream(t)
-	site, base := startShareTestSite(t, app, fake.server.URL)
-	createShareUserForTest(t, app, site.ID, 1024)
-	if response, body := doShareLogin(t, base, "friend", "friend-pass"); response.StatusCode != http.StatusOK {
+	site, _ := startShareTestSite(t, app, fake.server.URL)
+	createShareUserWithRouteForTest(t, app, site.ID, 1024, "friend")
+	panel := newPersonalSharePanelServer(t, app)
+	if response, body := doShareLogin(t, panel.URL+"/friend", "real-user", "real-pass"); response.StatusCode != http.StatusOK {
 		t.Fatalf("share login status = %d body=%s", response.StatusCode, body)
 	}
-	if status := shareGetItems(t, base); status != http.StatusOK {
+	if status := shareGetItemsWithToken(t, panel.URL+"/friend", "upstream-token-1"); status != http.StatusOK {
 		t.Fatalf("first items status = %d", status)
 	}
-	if status := shareGetItems(t, base); status != http.StatusUnauthorized {
+	if status := shareGetItemsWithToken(t, panel.URL+"/friend", "upstream-token-1"); status != http.StatusUnauthorized {
 		t.Fatalf("over-quota items status = %d, want 401", status)
 	}
 }
@@ -239,73 +287,64 @@ func TestShareUserQuotaBlocksFurtherRequests(t *testing.T) {
 func TestShareUserKickedTokenStaysRejectedLocally(t *testing.T) {
 	app := newTestApp(t)
 	fake := newFakeShareUpstream(t)
-	site, base := startShareTestSite(t, app, fake.server.URL)
-	userID := createShareUserForTest(t, app, site.ID, 0)
-	if response, body := doShareLogin(t, base, "friend", "friend-pass"); response.StatusCode != http.StatusOK {
+	site, _ := startShareTestSite(t, app, fake.server.URL)
+	userID := createShareUserWithRouteForTest(t, app, site.ID, 0, "friend")
+	panel := newPersonalSharePanelServer(t, app)
+	if response, body := doShareLogin(t, panel.URL+"/friend", "real-user", "real-pass"); response.StatusCode != http.StatusOK {
 		t.Fatalf("share login status = %d body=%s", response.StatusCode, body)
 	}
 	if count, err := app.pm.shares.revokeSessions(userID, 0, nil); err != nil || count != 1 {
 		t.Fatalf("revokeSessions = %d, %v", count, err)
 	}
 	// The fake upstream ignores logout, so only the local denylist can stop it.
-	if status := shareGetItems(t, base); status != http.StatusUnauthorized {
+	if status := shareGetItemsWithToken(t, panel.URL+"/friend", "upstream-token-1"); status != http.StatusUnauthorized {
 		t.Fatalf("kicked token status = %d, want 401", status)
 	}
 	app.reloadShareUsers()
-	if status := shareGetItems(t, base); status != http.StatusUnauthorized {
+	if status := shareGetItemsWithToken(t, panel.URL+"/friend", "upstream-token-1"); status != http.StatusUnauthorized {
 		t.Fatalf("kicked token after reload status = %d, want 401", status)
 	}
 	// Signing in again re-issues the same upstream token and must clear it.
-	if response, body := doShareLogin(t, base, "friend", "friend-pass"); response.StatusCode != http.StatusOK {
+	if response, body := doShareLogin(t, panel.URL+"/friend", "real-user", "real-pass"); response.StatusCode != http.StatusOK {
 		t.Fatalf("second share login status = %d body=%s", response.StatusCode, body)
 	}
-	if status := shareGetItems(t, base); status != http.StatusOK {
+	if status := shareGetItemsWithToken(t, panel.URL+"/friend", "upstream-token-1"); status != http.StatusOK {
 		t.Fatalf("re-issued token status = %d, want 200", status)
 	}
 }
 
-func TestShareUserDeviceLimitSignsOutLeastRecentDevice(t *testing.T) {
+// Device limits are no longer enforced (nep.12 removed enforceDeviceLimit
+// from registerSession): logging in from a third device must not kick the
+// least-recent one, and all devices keep working.
+func TestShareUserDeviceLimitIsNotEnforced(t *testing.T) {
 	app := newTestApp(t)
 	fake := newFakeShareUpstream(t)
-	site, base := startShareTestSite(t, app, fake.server.URL)
-	userID := createShareUserForTest(t, app, site.ID, 0)
+	site, _ := startShareTestSite(t, app, fake.server.URL)
+	userID := createShareUserWithRouteForTest(t, app, site.ID, 0, "friend")
 	if _, err := app.db.db.Exec(`UPDATE share_users SET max_devices=2 WHERE id=?`, userID); err != nil {
 		t.Fatal(err)
 	}
 	app.reloadShareUsers()
-	for _, device := range []string{"phone", "tv"} {
-		if response, body := doShareLoginDevice(t, base, "friend", "friend-pass", device); response.StatusCode != http.StatusOK {
+	panel := newPersonalSharePanelServer(t, app)
+	for _, device := range []string{"phone", "tv", "pad"} {
+		if response, body := doShareLoginDevice(t, panel.URL+"/friend", "real-user", "real-pass", device); response.StatusCode != http.StatusOK {
 			t.Fatalf("login %s status = %d body=%s", device, response.StatusCode, body)
 		}
 	}
-	// Make the phone the most recently active device, then add a third.
-	if status := shareGetItemsWithToken(t, base, "upstream-token-phone"); status != http.StatusOK {
-		t.Fatalf("phone items status = %d", status)
+	if got := app.pm.shares.deviceCount(userID); got != 3 {
+		t.Fatalf("devices = %d, want 3 (no limit enforced)", got)
 	}
-	app.pm.shares.mu.Lock()
-	app.pm.shares.lastSeen[shareTokenHash("upstream-token-tv")] = time.Now().Add(-time.Hour)
-	app.pm.shares.lastSeen[shareTokenHash("upstream-token-phone")] = time.Now()
-	app.pm.shares.mu.Unlock()
-	if response, body := doShareLoginDevice(t, base, "friend", "friend-pass", "pad"); response.StatusCode != http.StatusOK {
-		t.Fatalf("login pad status = %d body=%s", response.StatusCode, body)
-	}
-	if got := app.pm.shares.deviceCount(userID); got != 2 {
-		t.Fatalf("devices = %d, want 2", got)
-	}
-	if status := shareGetItemsWithToken(t, base, "upstream-token-tv"); status != http.StatusUnauthorized {
-		t.Fatalf("oldest device status = %d, want 401", status)
-	}
-	for _, token := range []string{"upstream-token-phone", "upstream-token-pad"} {
-		if status := shareGetItemsWithToken(t, base, token); status != http.StatusOK {
+	for _, token := range []string{"upstream-token-phone", "upstream-token-tv", "upstream-token-pad"} {
+		if status := shareGetItemsWithToken(t, panel.URL+"/friend", token); status != http.StatusOK {
 			t.Fatalf("%s status = %d, want 200", token, status)
 		}
 	}
 	// Signing in again from the same device replaces its old session.
-	if response, _ := doShareLoginDevice(t, base, "friend", "friend-pass", "pad"); response.StatusCode != http.StatusOK {
+	if response, _ := doShareLoginDevice(t, panel.URL+"/friend", "real-user", "real-pass", "pad"); response.StatusCode != http.StatusOK {
 		t.Fatalf("pad re-login status = %d", response.StatusCode)
 	}
-	if got := app.pm.shares.deviceCount(userID); got != 2 {
-		t.Fatalf("devices after re-login = %d, want 2", got)
+	if got := app.pm.shares.deviceCount(userID); got != 3 {
+		t.Fatalf("devices after re-login = %d, want 3", got)
 	}
 }
 

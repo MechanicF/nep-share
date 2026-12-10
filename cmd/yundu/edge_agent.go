@@ -150,7 +150,7 @@ func runEdgeAgentCommand(args []string) error {
 	}
 
 	srv := &http.Server{
-		Handler:           agent.handler(),
+		Handler:           panelBodyReadDeadline(agent.handler()),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       0,
 		WriteTimeout:      0,
@@ -1894,7 +1894,7 @@ func writeEdgeEgressResponse(w http.ResponseWriter, r *http.Request, resp *http.
 		return
 	}
 	buf := make([]byte, edgeAgentCopyBufSize)
-	_, _ = io.CopyBuffer(w, resp.Body, buf)
+	_, _ = io.CopyBuffer(&progressWriteDeadlineWriter{ResponseWriter: w}, resp.Body, buf)
 }
 
 func (a *edgeAgent) handleEgressWebSocket(w http.ResponseWriter, r *http.Request, target *url.URL, overrideHost string) {

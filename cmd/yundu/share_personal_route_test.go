@@ -232,14 +232,15 @@ func TestSharePersonalRouteSwitchWhenIdle(t *testing.T) {
 		t.Fatalf("GET /ws = %d (%q), want 308 /ws/", redirResp.StatusCode, redirResp.Header.Get("Location"))
 	}
 
-	// 2. Non-owner / upstream account cannot sign in through /ws.
-	badResp, _ := doShareLogin(t, panel.URL+"/ws", "real-alpha", "pass-alpha")
+	// 2. Share credentials are not upstream credentials: passthrough to the
+	// upstream returns 401 and registers no session (代登已关闭).
+	badResp, _ := doShareLogin(t, panel.URL+"/ws", "ws", "secret123")
 	if badResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("non-owner login on /ws = %d, want 401", badResp.StatusCode)
+		t.Fatalf("share-credential login on /ws = %d, want 401", badResp.StatusCode)
 	}
 
-	// 3. Owner signs in through /ws -> hits Site A (#1).
-	resp, body := doShareLogin(t, panel.URL+"/ws", "ws", "secret123")
+	// 3. The source account signs in through /ws -> hits Site A (#1).
+	resp, body := doShareLogin(t, panel.URL+"/ws", "real-alpha", "pass-alpha")
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "token-alpha") {
 		t.Fatalf("first /ws login = %d %s", resp.StatusCode, string(body))
 	}
@@ -326,7 +327,7 @@ func TestSharePersonalRouteSwitchWhenIdle(t *testing.T) {
 	}
 
 	// Fresh login on /ws also enters Site B directly.
-	respB, bodyB := doShareLogin(t, panel.URL+"/ws", "ws", "secret123")
+	respB, bodyB := doShareLogin(t, panel.URL+"/ws", "real-beta", "pass-beta")
 	if respB.StatusCode != http.StatusOK || !strings.Contains(string(bodyB), "token-beta") {
 		t.Fatalf("re-login on /ws after switch = %d %s", respB.StatusCode, string(bodyB))
 	}
@@ -355,7 +356,7 @@ func TestSharePersonalRouteDrainsActiveVideoUntilStopped(t *testing.T) {
 	app.reloadShareUsers()
 
 	panel := newPersonalSharePanelServer(t, app)
-	resp, body := doShareLogin(t, panel.URL+"/viewer", "viewer", "secret123")
+	resp, body := doShareLogin(t, panel.URL+"/viewer", "real-alpha", "pass-alpha")
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "token-alpha") {
 		t.Fatalf("initial login = %d %s", resp.StatusCode, string(body))
 	}
@@ -427,7 +428,7 @@ func TestSharePersonalRouteDrainsActiveVideoUntilStopped(t *testing.T) {
 	}
 
 	// Re-login with same URL and credentials also enters Site B.
-	loginB, bodyB := doShareLogin(t, panel.URL+"/viewer", "viewer", "secret123")
+	loginB, bodyB := doShareLogin(t, panel.URL+"/viewer", "real-beta", "pass-beta")
 	if loginB.StatusCode != http.StatusOK || !strings.Contains(string(bodyB), "token-beta") {
 		t.Fatalf("re-login after video stopped = %d %s", loginB.StatusCode, string(bodyB))
 	}
@@ -465,7 +466,7 @@ func TestSharePersonalRouteDrainsInFlightStreamOnAdminSwitchAndExpiresOnIdle(t *
 	app.reloadShareUsers()
 	panel := newPersonalSharePanelServer(t, app)
 
-	resp, _ := doShareLogin(t, panel.URL+"/su", "streamuser", "secret123")
+	resp, _ := doShareLogin(t, panel.URL+"/su", "real-alpha", "pass-alpha")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login = %d", resp.StatusCode)
 	}
@@ -572,7 +573,7 @@ func TestSharePersonalRouteFallbackWhenFirstSiteDisabled(t *testing.T) {
 	}
 
 	panel := newPersonalSharePanelServer(t, app)
-	resp, body := doShareLogin(t, panel.URL+"/fb", "fallback", "secret123")
+	resp, body := doShareLogin(t, panel.URL+"/fb", "real-beta", "pass-beta")
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "token-beta") {
 		t.Fatalf("login with #1 disabled = %d %s, want token-beta", resp.StatusCode, string(body))
 	}

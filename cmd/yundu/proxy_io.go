@@ -42,6 +42,43 @@ type meteredWriter struct {
 	quota      *trafficQuotaState
 }
 
+// proxyStreamWriteDeadline is renewed on every proxy/media write: a
+// connection that keeps making progress never hits it, while a stalled
+// client is dropped after 30s of no progress. It is deliberately not a
+// server-level WriteTimeout, which would cut long streams by total time.
+const proxyStreamWriteDeadline = 30 * time.Second
+
+// renewProxyWriteDeadline moves the write deadline of the underlying
+// connection to now+proxyStreamWriteDeadline. Best effort: recorders and
+// wrappers that do not expose a connection return an error, which is
+// ignored by design.
+func renewProxyWriteDeadline(w http.ResponseWriter) {
+	if w == nil {
+		return
+	}
+	controller := http.NewResponseController(w)
+	_ = controller.SetWriteDeadline(time.Now().Add(proxyStreamWriteDeadline))
+}
+
+// progressWriteDeadlineWriter renews the write deadline on every Write, so
+// a stream that keeps making progress is never cut by a fixed total
+// timeout, while a connection stalled for proxyStreamWriteDeadline is
+// dropped on its next write attempt.
+type progressWriteDeadlineWriter struct {
+	http.ResponseWriter
+}
+
+func (w *progressWriteDeadlineWriter) Write(b []byte) (int, error) {
+	renewProxyWriteDeadline(w.ResponseWriter)
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *progressWriteDeadlineWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 func addMeteredBytes(primary, cumulative *atomic.Int64, n int) {
 	if n <= 0 {
 		return
@@ -73,6 +110,7 @@ func addMeteredBytesWithMeter(primary, cumulative *atomic.Int64, meter *requestT
 }
 
 func (m *meteredWriter) Write(b []byte) (int, error) {
+	renewProxyWriteDeadline(m.ResponseWriter)
 	quotaTruncated := false
 	var reservation trafficQuotaReservation
 	if m.quota != nil {
@@ -155,6 +193,7 @@ type rateLimitedWriter struct {
 }
 
 func (w *rateLimitedWriter) Write(b []byte) (int, error) {
+	renewProxyWriteDeadline(w.ResponseWriter)
 	if w.bytesPerSec <= 0 {
 		quotaTruncated := false
 		var reservation trafficQuotaReservation
@@ -213,6 +252,7 @@ func (w *rateLimitedWriter) Write(b []byte) (int, error) {
 				quotaTruncated = true
 			}
 		}
+		renewProxyWriteDeadline(w.ResponseWriter)
 		n, err := w.ResponseWriter.Write(chunk)
 		reservation.settle(int64(n))
 		addMeteredBytesWithMeter(w.written, w.cumulative, w.meter, false, n)

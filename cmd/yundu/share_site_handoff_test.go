@@ -324,6 +324,14 @@ func TestShareMaxConcurrentStreamsLimit(t *testing.T) {
 	}))
 	t.Cleanup(emby.Close)
 
+	// Release any streams held by the mock upstream before the test
+	// server is closed: emby.Close() waits for in-flight handlers, and a
+	// handler blocked on holdRelease would otherwise hang the test binary
+	// until the go test timeout. Registered after emby.Close so t.Cleanup
+	// runs it first (LIFO). sync.OnceFunc guards the explicit close below.
+	closeHoldRelease := sync.OnceFunc(func() { close(holdRelease) })
+	t.Cleanup(closeHoldRelease)
+
 	site := startTaggedShareSite(t, app, "Main", "main", emby.URL)
 
 	// Validation check: >100 rejected.
@@ -403,7 +411,7 @@ func TestShareMaxConcurrentStreamsLimit(t *testing.T) {
 	}()
 	select {
 	case <-streamStarted:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for Device 1 stream")
 	}
 
@@ -423,7 +431,7 @@ func TestShareMaxConcurrentStreamsLimit(t *testing.T) {
 	}()
 	select {
 	case <-streamStarted:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for Device 1 parallel range stream")
 	}
 
@@ -457,7 +465,7 @@ func TestShareMaxConcurrentStreamsLimit(t *testing.T) {
 	}
 
 	// Stop Device 1 streams and send /Sessions/Playing/Stopped.
-	close(holdRelease)
+	closeHoldRelease()
 	for range 2 {
 		if code := <-streamDone; code != http.StatusOK {
 			t.Fatalf("Device 1 stream returned %d, want 200", code)

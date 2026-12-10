@@ -9,6 +9,9 @@ func TestEdgeUpgradeAvailableBaseVersion(t *testing.T) {
 		want          bool
 	}{
 		{"v1.9.2", "v1.9.2-nep.9", true, false},
+		{"v1.9.2", "v1.9.2-nep.12", true, false},
+		{"v1.9.2-nep.12", "v1.9.2", true, false},
+		{"v1.9.2", "v1.9.3-nep.12", true, true},
 		{"v1.9.2", "v1.9.3-nep.1", true, true},
 		{"", "v1.9.2-nep.9", true, false},
 		{"v1.9.2", "v1.9.2", true, false},

@@ -801,7 +801,7 @@ func (pm *ProxyManager) StartSite(site Site) error {
 		}
 		listener = limitListener(listener, 2048)
 		server = &http.Server{
-			Handler:           handler,
+			Handler:           panelBodyReadDeadline(handler),
 			ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout:       0,
 			WriteTimeout:      0,

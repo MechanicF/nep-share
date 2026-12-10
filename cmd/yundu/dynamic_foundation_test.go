@@ -789,7 +789,7 @@ func TestDynamicProfilesEndpointIsAuthenticatedAndDoesNotDiscloseKey(t *testing.
 	}{
 		"safe":       {"https", "443", false, 3, 256, 4096, 256, 4 << 20, 16, 60, 32, 30 * 60, 8 * 60 * 60},
 		"compatible": {"http,https", "", true, 5, 1024, 16384, 1024, 16 << 20, 32, 300, 128, 2 * 60 * 60, 24 * 60 * 60},
-		"extreme":    {"http,https", "", true, 0, 4096, 65536, 0, 64 << 20, 64, 1200, 512, 24 * 60 * 60, 7 * 24 * 60 * 60},
+		"extreme":    {"http,https", "", true, 10, 4096, 65536, 0, 64 << 20, 64, 1200, 512, 24 * 60 * 60, 7 * 24 * 60 * 60},
 	}
 	for _, profile := range body.Profiles {
 		want, ok := expected[profile.ID]
