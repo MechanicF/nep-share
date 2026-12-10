@@ -63,7 +63,7 @@ async function save() {
 }
 
 async function remove(account: SiteAccount) {
-  if (!(await confirm({ title: `删除源站账号 ${account.account_name || account.username}？`, message: '用这个账号代登的分享账号会改为自动选择其他账号。', confirmText: '删除', danger: true }))) return
+  if (!(await confirm({ title: `删除源站账号 ${account.account_name || account.username}？`, message: '用这个账号切服的分享账号会改为自动选择其他账号。', confirmText: '删除', danger: true }))) return
   if (props.siteId && account.id > 0) {
     try {
       await sitesApi.deleteAccount(props.siteId, account.id)
@@ -87,7 +87,7 @@ async function remove(account: SiteAccount) {
         <UiButton variant="ghost" size="sm" icon aria-label="删除" @click="remove(a)"><Trash2 /></UiButton>
       </li>
     </ul>
-    <p v-else-if="editing === null" class="faint none">还没有保存源站账号。分享账号需要用它代为登录。</p>
+    <p v-else-if="editing === null" class="faint none">还没有保存源站账号；切服到本站时需要用它登录源站。</p>
 
     <div v-if="editing !== null" class="draft">
       <div class="grid">

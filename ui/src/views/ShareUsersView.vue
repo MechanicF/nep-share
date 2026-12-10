@@ -242,7 +242,7 @@ const FILTERS: { key: 'all' | ShareStatus; label: string }[] = [
 
 <template>
   <div>
-    <PageHeader title="分享账号" description="给朋友发放登录账号，服务器会用你的源站账号代为登录。点击账号可拖拽调整首选 Emby 服。">
+    <PageHeader title="分享账号" description="给朋友发放登录账号，朋友用自己的源站账号登录；本服务只做反代，不代登。点击账号可拖拽调整首选 Emby 服。">
       <div class="head-acts">
         <UiButton :variant="viewMode === 'codes' ? 'primary' : 'secondary'" @click="viewMode = viewMode === 'codes' ? 'users' : 'codes'">
           <Ticket />{{ viewMode === 'codes' ? '返回账号列表' : '兑换码' }}
@@ -292,7 +292,7 @@ const FILTERS: { key: 'all' | ShareStatus; label: string }[] = [
         </div>
         <div v-else-if="!users.length" class="empty">
           <h2>还没有分享账号</h2>
-          <p>新建一个账号发给朋友，他就能在 Emby 客户端里登录你的服务器。</p>
+          <p>新建一个账号发给朋友，他用自己的源站账号就能在 Emby 客户端里登录你的服务器。</p>
           <UiButton variant="primary" @click="openCreate"><Plus />新建分享账号</UiButton>
         </div>
         <div v-else class="table" role="table" aria-label="分享账号列表">

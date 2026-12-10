@@ -272,7 +272,7 @@ async function save() {
 </script>
 
 <template>
-  <UiDrawer :open="open" :title="editing ? '编辑分享账号' : '新建分享账号'" :subtitle="editing ? user?.username : '朋友会用这个账号登录 Emby 客户端'" :width="530" :dismissible="!saving" @close="emit('close')">
+  <UiDrawer :open="open" :title="editing ? '编辑分享账号' : '新建分享账号'" :subtitle="editing ? user?.username : '朋友用自己的源站账号登录 Emby 客户端，用户名和密码须与源站一致'" :width="530" :dismissible="!saving" @close="emit('close')">
     <form class="form" novalidate @submit.prevent="save">
       <fieldset>
         <legend>登录与入口</legend>
@@ -380,11 +380,11 @@ async function save() {
               <span v-if="!site.enabled" class="off-tag">停用</span>
               <button type="button" class="rm-btn" aria-label="移出站点" title="移出站点" @click="removeSite(site.id)"><X /></button>
             </div>
-            <select v-model.number="selected[site.id].account" class="select compact" :disabled="!usable(site.id).length" aria-label="代登用的源站账号">
+            <select v-model.number="selected[site.id].account" class="select compact" :disabled="!usable(site.id).length" aria-label="切服时用的源站账号">
               <option :value="0">自动均衡源站账号（推荐，支持 401/429 故障切换）</option>
               <option v-for="account in usable(site.id)" :key="account.id" :value="account.id">{{ account.account_name || account.username }}</option>
             </select>
-            <p v-if="accounts[site.id] && !usable(site.id).length" class="warn">这个站点还没保存带密码的源站账号，朋友会登录失败。</p>
+            <p v-if="accounts[site.id] && !usable(site.id).length" class="warn">这个站点还没保存带密码的源站账号，切服到该站会失败。</p>
           </div>
         </div>
 

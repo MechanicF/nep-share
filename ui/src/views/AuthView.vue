@@ -104,7 +104,7 @@ async function submit() {
         <h2 v-else>创建管理员</h2>
 
         <p v-if="!isSetup && !registerMode" class="lead">管理员与朋友分享账号均可在此登录。</p>
-        <p v-else-if="!isSetup && registerMode" class="lead">输入开号兑换码，自定义你的用户名与密码即可立即观看。</p>
+        <p v-else-if="!isSetup && registerMode" class="lead">输入开号兑换码，用户名和密码须与你的源站账号一致，填好即可观看。</p>
 
         <UiField v-if="!isSetup && registerMode" label="开号兑换码" for="auth-code">
           <input id="auth-code" v-model="form.code" class="input mono" maxlength="64" autocapitalize="characters" spellcheck="false" placeholder="例如 YD-XXXX-XXXX-XXXX" autofocus />

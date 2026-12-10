@@ -69,7 +69,7 @@ function renderShareUserRows(users) {
   if (!users.length) {
     return `<div class="empty-state">
       <h2>还没有分享账号</h2>
-      <p>创建一个分享账号，朋友就能用它在 Emby 客户端登录你的站点，不需要知道源站账号密码。</p>
+      <p>创建一个分享账号，朋友用自己的源站账号密码在 Emby 客户端登录你的站点。</p>
       <button class="btn-primary" type="button" data-share-action="create">新建分享账号</button>
     </div>`;
   }
@@ -134,7 +134,7 @@ async function openShareUserForm(user) {
     return `<div class="share-site-row">
       <label class="share-site-check"><input type="checkbox" data-share-site="${site.id}" ${assigned.has(Number(site.id)) ? 'checked' : ''}> ${esc(site.name)}${site.enabled === false ? ' <span class="pill">已停用</span>' : ''}</label>
       <select class="form-select share-site-account" data-share-site-account="${site.id}" ${usable ? '' : 'disabled'}>${html}</select>
-      ${usable ? '' : '<span class="form-help share-site-warn">该站点还没有保存带密码的源站账号</span>'}
+      ${usable ? '' : '<span class="form-help share-site-warn">该站点还没保存带密码的源站账号，切服到该站会失败。</span>'}
     </div>`;
   }));
   const quotaGB = user && Number(user.traffic_quota) > 0 ? +(Number(user.traffic_quota) / SHARE_GB).toFixed(2) : '';
@@ -298,7 +298,7 @@ function renderShareUsers() {
         <span class="toolbar-info" id="share-user-summary">正在读取…</span>
         <button class="btn-primary share-create-btn" type="button" data-share-action="create">新建分享账号</button>
       </div>
-      <p class="form-help share-intro">朋友在 Emby 客户端填入站点的反代地址，用这里的用户名和密码登录。服务器会用你保存的源站账号代为登录，视频全程经服务器中转。</p>
+      <p class="form-help share-intro">朋友在 Emby 客户端填入站点的反代地址，用自己的源站账号密码登录，视频全程经服务器中转。</p>
       <div id="share-user-container"></div>
     </div>`;
   if (!page.dataset.shareBound) {

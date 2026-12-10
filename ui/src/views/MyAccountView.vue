@@ -333,7 +333,7 @@ async function changePassword() {
         <template v-if="hasPersonalRoute">
           <section class="bento-section">
             <h2>客户端固定地址</h2>
-            <p class="faint hint">在 Emby 客户端里只需填写这一个地址，用你的账号密码登录。想换 Emby 服时把想看的服拖到下方第 1 位，回播放器首页下拉刷新即可无感生效，无需重新登录。有多个服时，也可以在下方直接添加每个服的地址。</p>
+            <p class="faint hint">在 Emby 客户端里只需填写这一个地址，用你的源站账号密码登录。想换 Emby 服时把想看的服拖到下方第 1 位，回播放器首页下拉刷新即可无感生效，无需重新登录。有多个服时，也可以在下方直接添加每个服的地址。</p>
             <div class="fixed-addr">
               <span class="mono">{{ fixedAddress }}</span>
               <UiButton variant="primary" size="sm" @click="copy(fixedAddress)"><Copy />复制地址</UiButton>
@@ -419,7 +419,7 @@ async function changePassword() {
 
           <section v-if="me.servers?.filter(s => s.enabled).length > 1" class="bento-section">
             <h2>服务器地址</h2>
-            <p class="faint hint">也可以在 Emby 客户端里直接添加某个服的地址，用你的账号和密码登录。标“个人路由”的走你的固定路由、流量计入个人统计、直达该服不用换首选；标“直连”的不计个人流量。</p>
+            <p class="faint hint">也可以在 Emby 客户端里直接添加某个服的地址，用你的源站账号和密码登录。标“个人路由”的走你的固定路由、流量计入个人统计、直达该服不用换首选；标“直连”的不计个人流量。</p>
             <ul class="servers">
               <li v-for="server in me.servers.filter(s => s.enabled)" :key="server.site_id">
                 <span class="name">{{ server.name }}</span>
@@ -440,7 +440,7 @@ async function changePassword() {
 
         <section v-else class="bento-section">
           <h2>服务器地址</h2>
-          <p class="faint hint">在 Emby 客户端里添加下面的地址，用你的账号和密码登录。</p>
+          <p class="faint hint">在 Emby 客户端里添加下面的地址，用你的源站账号和密码登录。</p>
           <ul class="servers">
             <li v-for="server in me.servers.filter(s => s.enabled)" :key="server.site_id">
               <span class="name">{{ server.name }}</span>
