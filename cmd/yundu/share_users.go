@@ -205,6 +205,7 @@ type shareSessionActivity struct {
 	draining       bool
 	drainingSince  time.Time
 	mediaTitle     sharePlaybackTitleState
+	rate           shareSessionRateTracker
 	edgeFullRequests             int
 	edgeFullStops                int
 	edgeFullIdle                 chan struct{}
@@ -2526,8 +2527,9 @@ type shareStoredSession struct {
 	NodeName     string `json:"node_name,omitempty"`
 	CreatedAt    string `json:"created_at"`
 	LastSeenAt   string `json:"last_seen_at"`
-	Draining     bool   `json:"draining,omitempty"`
-	Playing      bool   `json:"playing,omitempty"`
+	Draining           bool   `json:"draining,omitempty"`
+	Playing            bool   `json:"playing,omitempty"`
+	CurrentBytesPerSec int64  `json:"current_bytes_per_sec,omitempty"`
 }
 
 type liveShareSessionView struct {
@@ -2546,6 +2548,7 @@ type liveShareSessionView struct {
 	NowPlayingPositionSeconds *int64 `json:"now_playing_position_seconds,omitempty"`
 	NowPlayingDurationSeconds int64  `json:"now_playing_duration_seconds,omitempty"`
 	NowPlayingPaused          *bool  `json:"now_playing_paused,omitempty"`
+	CurrentBytesPerSec        int64  `json:"current_bytes_per_sec,omitempty"`
 	Draining     bool   `json:"draining,omitempty"`
 	LastSeenAt   string `json:"last_seen_at"`
 }
@@ -2609,6 +2612,9 @@ func (rt *shareUserRuntime) listSessions(userID int64) ([]shareStoredSession, er
 				}
 			} else if result[i].Playing {
 				result[i].NodeName = masterName
+			}
+			if result[i].Playing && streamModes[i] != mainVideoStreamModeDirect {
+				result[i].CurrentBytesPerSec = act.rate.bytesPerSec(now)
 			}
 		}
 	}
@@ -2720,6 +2726,9 @@ func (rt *shareUserRuntime) listAllLiveSessions() ([]liveShareSessionView, error
 				}
 			} else if result[i].Playing {
 				result[i].NodeName = masterName
+			}
+			if result[i].Playing && streamModes[i] != mainVideoStreamModeDirect {
+				result[i].CurrentBytesPerSec = act.rate.bytesPerSec(now)
 			}
 		}
 	}

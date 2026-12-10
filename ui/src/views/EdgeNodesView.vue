@@ -14,7 +14,7 @@ import { edgeApi, edgeAutoHttpsApi, masterNodeApi, type EdgeAutoHTTPSStatus, typ
 import { usePointerSort } from '@/composables/usePointerSort'
 import { confirm } from '@/stores/confirm'
 import { errorMessage, toast } from '@/stores/toast'
-import { GB, copyText, formatBytes, relativeTime } from '@/utils/format'
+import { GB, copyText, formatBpsAsRate, formatBpsText, formatBytes, relativeTime } from '@/utils/format'
 
 const masterNode = ref<EdgeNode | null>(null)
 const edgeAutoHttps = ref<EdgeAutoHTTPSStatus | null>(null)
@@ -82,12 +82,7 @@ const STATUS_TONE: Record<EdgeNodeStatus, string> = {
 }
 
 function formatBps(bps: number | undefined): string {
-  const value = Number(bps) || 0
-  if (value <= 0) return '0 Mbps'
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)} Gbps`
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} Mbps`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(0)} Kbps`
-  return `${value} bps`
+  return formatBpsAsRate(bps)
 }
 
 function formatUptime(sec: number | undefined): string {
@@ -714,7 +709,7 @@ async function resetNodeCircuit(node: EdgeNode) {
       </div>
       <div class="kpi-card"><dt><span class="dot good" />在线节点</dt><dd class="num">{{ counts.online }}</dd></div>
       <div class="kpi-card"><dt>当前播放流</dt><dd class="num">{{ totalStreams }}</dd></div>
-      <div class="kpi-card"><dt>实时转发带宽</dt><dd class="num">{{ formatBps(totalBps) }}</dd></div>
+      <div class="kpi-card"><dt>实时转发速率</dt><dd class="num" :title="formatBpsText(totalBps)">{{ formatBps(totalBps) }}</dd></div>
     </dl>
 
     <div class="toolbar-card">
@@ -870,8 +865,8 @@ async function resetNodeCircuit(node: EdgeNode) {
 
         <div class="card-metrics">
           <div class="metric">
-            <span class="label">播放 / 带宽</span>
-            <span class="val num">{{ node.active_streams }} 流 · {{ formatBps(node.current_bps) }}</span>
+            <span class="label">播放 / 速率</span>
+            <span class="val num" :title="formatBpsText(node.current_bps)">{{ node.active_streams }} 流 · {{ formatBps(node.current_bps) }}</span>
           </div>
           <div class="metric traffic">
             <span class="label">本期流量</span>

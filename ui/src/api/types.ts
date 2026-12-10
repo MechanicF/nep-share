@@ -81,6 +81,7 @@ export interface LiveShareSession {
   now_playing_position_seconds?: number
   now_playing_duration_seconds?: number
   now_playing_paused?: boolean
+  current_bytes_per_sec?: number
   draining?: boolean
   created_at?: string
   last_seen_at: string

@@ -14,6 +14,35 @@ export function formatBytes(value: number | undefined | null): string {
   return `${size >= 100 ? size.toFixed(0) : size >= 10 ? size.toFixed(1) : size.toFixed(2)} ${units[unit]}`
 }
 
+export function formatByteRate(bytesPerSec: number | undefined | null): string {
+  const rate = Number(bytesPerSec) || 0
+  if (rate <= 0) return '0 MB/s'
+  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s']
+  let size = rate
+  let unit = 0
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024
+    unit++
+  }
+  if (unit <= 1) return `${Math.round(size)} ${units[unit]}`
+  return `${size >= 100 ? size.toFixed(0) : size >= 10 ? size.toFixed(1) : size.toFixed(2)} ${units[unit]}`
+}
+
+export function formatBpsAsRate(bps: number | undefined | null): string {
+  const value = Number(bps) || 0
+  if (value <= 0) return '0 MB/s'
+  return formatByteRate(value / 8)
+}
+
+export function formatBpsText(bps: number | undefined | null): string {
+  const value = Number(bps) || 0
+  if (value <= 0) return '0 Mbps'
+  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)} Gbps`
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} Mbps`
+  if (value >= 1_000) return `${(value / 1_000).toFixed(0)} Kbps`
+  return `${Math.round(value)} bps`
+}
+
 export function dateOnly(value: string | undefined | null): string {
   const raw = String(value || '').trim()
   return raw ? raw.slice(0, 10) : ''

@@ -155,6 +155,7 @@ type shareResponseWriter struct {
 	userID      int64
 	siteID      int64
 	tokenHash   string
+	activity    *shareSessionActivity
 	limiter     *shareRateLimiter
 	ctx         context.Context
 	scan        bool
@@ -170,7 +171,8 @@ func (rt *shareUserRuntime) wrapWriter(w http.ResponseWriter, r *http.Request, u
 	rt.mu.RLock()
 	limiter := user.limiter
 	rt.mu.RUnlock()
-	return &shareResponseWriter{ResponseWriter: w, rt: rt, userID: user.id, siteID: siteID, tokenHash: tokenHash, limiter: limiter, ctx: r.Context()}
+	act := rt.ensureSessionActivity(tokenHash)
+	return &shareResponseWriter{ResponseWriter: w, rt: rt, userID: user.id, siteID: siteID, tokenHash: tokenHash, activity: act, limiter: limiter, ctx: r.Context()}
 }
 
 func shareScannableContentType(value string) bool {
@@ -209,7 +211,11 @@ func (w *shareResponseWriter) Write(b []byte) (int, error) {
 		}
 	}
 	if w.limiter == nil {
-		return w.ResponseWriter.Write(b)
+		n, err := w.ResponseWriter.Write(b)
+		if n > 0 && w.activity != nil {
+			w.activity.rate.addMasterBytes(int64(n), time.Now())
+		}
+		return n, err
 	}
 	written := 0
 	size := w.limiter.chunkSize()
@@ -222,6 +228,9 @@ func (w *shareResponseWriter) Write(b []byte) (int, error) {
 			return written, err
 		}
 		n, err := w.ResponseWriter.Write(b[written:end])
+		if n > 0 && w.activity != nil {
+			w.activity.rate.addMasterBytes(int64(n), time.Now())
+		}
 		written += n
 		if err != nil {
 			return written, err

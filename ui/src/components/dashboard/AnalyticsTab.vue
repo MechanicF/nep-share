@@ -5,7 +5,7 @@ import UiButton from '@/components/ui/UiButton.vue'
 import UiProgress from '@/components/ui/UiProgress.vue'
 import { dashboardApi, type DashboardAnalyticsResponse } from '@/api'
 import { errorMessage, toast } from '@/stores/toast'
-import { formatBytes } from '@/utils/format'
+import { formatBpsAsRate, formatBpsText, formatBytes } from '@/utils/format'
 
 const data = ref<DashboardAnalyticsResponse | null>(null)
 const loading = ref(true)
@@ -29,11 +29,7 @@ const maxDailyBytes = computed(() => {
 })
 
 function formatBps(bps: number): string {
-  if (!bps || bps <= 0) return '0 bps'
-  if (bps >= 1_000_000_000) return `${(bps / 1_000_000_000).toFixed(2)} Gbps`
-  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(1)} Mbps`
-  if (bps >= 1000) return `${(bps / 1000).toFixed(0)} Kbps`
-  return `${bps} bps`
+  return formatBpsAsRate(bps)
 }
 
 function userStatusLabel(status: string): string {
@@ -102,7 +98,7 @@ function userStatusLabel(status: string): string {
                   <strong>{{ node.name }}</strong>
                   <span class="pill" :class="node.online ? 'good' : ''">{{ node.is_master ? '主机' : node.online ? '在线' : '离线' }}</span>
                   <span v-if="node.active_streams" class="faint num">{{ node.active_streams }} 流</span>
-                  <span v-if="node.current_bps" class="faint num">{{ formatBps(node.current_bps) }}</span>
+                  <span v-if="node.current_bps" class="faint num" :title="formatBpsText(node.current_bps)">{{ formatBps(node.current_bps) }}</span>
                 </span>
                 <span class="num val">
                   {{ formatBytes(node.traffic_used) }}

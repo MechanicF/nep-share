@@ -32,6 +32,7 @@ describe('仪表盘用户播放详情', () => {
       session_id: 'test-session', share_user_id: 7, username: '小王',
       playing: true, now_playing_title: '三体 S01E03',
       now_playing_position_seconds: 0, now_playing_duration_seconds: 2762, now_playing_paused: true,
+      current_bytes_per_sec: 1_572_864,
     }])
     const router = createRouter({
       history: createMemoryHistory(),
@@ -54,6 +55,7 @@ describe('仪表盘用户播放详情', () => {
       await flushPromises()
       expect(wrapper.get('.live-media-title').text()).toBe('三体 S01E03')
       expect(wrapper.get('.live-media-time').text()).toBe('00:00 / 46:02')
+      expect(wrapper.get('.pill.rate').text()).toBe('1.50 MB/s')
       expect(wrapper.text()).toContain('已暂停')
       expect(wrapper.text()).toContain('1 已暂停')
       expect(wrapper.text()).not.toContain('1 播放中')

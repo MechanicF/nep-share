@@ -3348,6 +3348,7 @@ func (a *App) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		ackTrafficBatchID = trafficBatchID
 	} else {
 		var nodeBytesDelta, nodeInDelta, nodeOutDelta int64
+		sessionBytesOut := make(map[string]int64)
 		for _, report := range req.TrafficReports {
 			if report.BytesIn < 0 || report.BytesOut < 0 {
 				continue
@@ -3363,6 +3364,14 @@ func (a *App) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 			// Credit share user traffic and refresh draining playback timestamp.
 			if a.pm.shares != nil && report.ShareUserID > 0 {
 				a.pm.shares.recordExternalTraffic(report.ShareUserID, report.TokenHash, billed, report.Playing, node.id, nodeName, now)
+				if report.TokenHash != "" && (report.Playing || report.BytesOut > 0) {
+					sessionBytesOut[report.TokenHash] += report.BytesOut
+				}
+			}
+		}
+		if a.pm.shares != nil {
+			for tokenHash, outBytes := range sessionBytesOut {
+				a.pm.shares.recordExternalSessionRate(tokenHash, outBytes, node.id, now)
 			}
 		}
 		if nodeBytesDelta > 0 {
@@ -3688,10 +3697,17 @@ func (a *App) applyIdempotentEdgeTrafficBatch(
 			for userID, billed := range userTotals {
 				a.pm.shares.recordCommittedExternalTraffic(userID, billed)
 			}
+			sessionBytesOut := make(map[string]int64)
 			for _, report := range reports {
 				if report.ShareUserID > 0 && report.Playing {
 					a.pm.shares.recordExternalTraffic(report.ShareUserID, report.TokenHash, 0, true, nodeID, nodeName, now)
 				}
+				if report.ShareUserID > 0 && report.TokenHash != "" && report.BytesOut >= 0 && (report.Playing || report.BytesOut > 0) {
+					sessionBytesOut[report.TokenHash] += report.BytesOut
+				}
+			}
+			for tokenHash, outBytes := range sessionBytesOut {
+				a.pm.shares.recordExternalSessionRate(tokenHash, outBytes, nodeID, now)
 			}
 		}
 	}

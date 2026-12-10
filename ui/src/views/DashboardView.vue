@@ -8,7 +8,7 @@ import UiProgress from '@/components/ui/UiProgress.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { dashboardApi, shareApi, type DashboardInsights, type LiveShareSession, type ShareUser, type TrafficSnapshot, type TrendResponse } from '@/api'
 import { errorMessage, toast } from '@/stores/toast'
-import { formatBytes, relativeTime } from '@/utils/format'
+import { formatBpsText, formatByteRate, formatBytes, relativeTime } from '@/utils/format'
 
 const router = useRouter()
 const snapshot = ref<TrafficSnapshot | null>(null)
@@ -245,6 +245,11 @@ const maxRequests = computed(() => Math.max(1, ...(insights.value?.hourly_reques
                   <span v-if="s.playing && s.now_playing_paused" class="pill warn">已暂停{{ s.node_name ? ` · ${s.node_name}` : '' }}</span>
                   <span v-else-if="s.playing && !s.draining" class="pill good">播放中{{ s.node_name ? ` · ${s.node_name}` : '' }}</span>
                   <span v-else-if="!s.playing && !s.draining && s.node_name" class="pill">{{ s.node_name }}</span>
+                  <span
+                    v-if="s.playing && (s.current_bytes_per_sec || 0) > 0"
+                    class="pill rate num"
+                    :title="formatBpsText((s.current_bytes_per_sec || 0) * 8)"
+                  >{{ formatByteRate(s.current_bytes_per_sec) }}</span>
                   <span class="faint live-meta" :title="s.client_ip">
                     {{ [s.site_name, s.client_region || s.client_ip].filter(Boolean).join(' · ') }}
                   </span>
@@ -546,6 +551,11 @@ h2 {
 .live-media-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-media-time { flex-shrink: 0; color: var(--text-2); font-size: 12px; white-space: nowrap; }
 .live-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pill.rate {
+  color: var(--accent);
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  font-variant-numeric: tabular-nums;
+}
 .live-meta { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-right { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .live-time { font-size: 11.5px; white-space: nowrap; }
