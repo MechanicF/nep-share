@@ -419,15 +419,10 @@ async function changePassword() {
 
           <section v-if="me.servers?.filter(s => s.enabled).length > 1" class="bento-section">
             <h2>服务器地址</h2>
-            <p class="faint hint">也可以在 Emby 客户端里直接添加某个服的地址，用你的源站账号和密码登录。标“个人路由”的走你的固定路由、流量计入个人统计、直达该服不用换首选；标“直连”的不计个人流量。</p>
+            <p class="faint hint">也可以在 Emby 客户端里直接添加某个服的地址，用你的源站账号和密码登录。标“个人路由”的走你的固定路由、流量计入个人统计、直达该服不用换首选。</p>
             <ul class="servers">
               <li v-for="server in me.servers.filter(s => s.enabled)" :key="server.site_id">
                 <span class="name">{{ server.name }}</span>
-                <div v-for="addr in server.addresses" :key="addr" class="addr">
-                  <span class="addr-tag direct-tag">直连</span>
-                  <span class="mono">{{ addr }}</span>
-                  <UiButton variant="ghost" size="sm" icon aria-label="复制地址" @click="copy(addr)"><Copy /></UiButton>
-                </div>
                 <div v-if="server.route_address" class="addr">
                   <span class="addr-tag route-tag">个人路由</span>
                   <span class="mono">{{ server.route_address }}</span>
