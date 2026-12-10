@@ -150,7 +150,12 @@ func TestSeamlessSiteSwitchMapsTokenUserIDAndVirtualServerID(t *testing.T) {
 	panel := newPersonalSharePanelServer(t, app)
 
 	// 1. Login on /alice -> hits Site A and normalizes ServerId to stable virtual ID.
-	resp, body := doShareLogin(t, panel.URL+"/alice", "alice", "pass1234")
+	// Pure passthrough: the share username is not an upstream account (401);
+	// log in with Site A's upstream account instead.
+	if resp, _ := doShareLogin(t, panel.URL+"/alice", "alice", "pass1234"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("share-credential login = %d, want 401", resp.StatusCode)
+	}
+	resp, body := doShareLogin(t, panel.URL+"/alice", "real-alpha", "pass-alpha")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login = %d %s", resp.StatusCode, string(body))
 	}
@@ -579,8 +584,12 @@ func TestSeamlessSiteSwitchPassthroughForwardsClientUserAgent(t *testing.T) {
 	app.reloadShareUsers()
 	panel := newPersonalSharePanelServer(t, app)
 
-	// 1. Login on Site A.
-	resp, _ := doShareLogin(t, panel.URL+"/bob", "bob", "pass1234")
+	// 1. Login on Site A with its upstream account (share credentials are
+	// not an upstream account under pure passthrough and get a 401).
+	if resp, _ := doShareLogin(t, panel.URL+"/bob", "bob", "pass1234"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("share-credential login = %d, want 401", resp.StatusCode)
+	}
+	resp, _ := doShareLogin(t, panel.URL+"/bob", "real-alpha", "pass-alpha")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("initial login = %d", resp.StatusCode)
 	}
@@ -707,8 +716,12 @@ func TestSeamlessSiteSwitchSanitizesStaleParentAndItem500s(t *testing.T) {
 	app.reloadShareUsers()
 	panel := newPersonalSharePanelServer(t, app)
 
-	// 1. Login on Site A (ULID backend).
-	resp, _ := doShareLogin(t, panel.URL+"/capy", "capy", "pass1234")
+	// 1. Login on Site A (ULID backend) with its upstream account (share
+	// credentials are not an upstream account under pure passthrough).
+	if resp, _ := doShareLogin(t, panel.URL+"/capy", "capy", "pass1234"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("share-credential login = %d, want 401", resp.StatusCode)
+	}
+	resp, _ := doShareLogin(t, panel.URL+"/capy", "real-alpha", "pass-alpha")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("initial login = %d", resp.StatusCode)
 	}

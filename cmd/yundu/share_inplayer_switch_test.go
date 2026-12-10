@@ -173,7 +173,12 @@ func TestInPlayerFavoriteSiteSwitchAndEdgeFullJPCO(t *testing.T) {
 	// Override embyUHD and embySNTP /Views via default handler? Note fakeSeamlessEmby returns JSON without Items on /Views,
 	// so let's make sure /Users/{uid}/Views returns an Items array for embyUHD & embySNTP by using custom servers below.
 	// Wait: let's verify /Views on RFC-UHD (which returns {"Items":[...]}) and also test list/favorite/image endpoints directly.
-	resp, _ := doShareLogin(t, panel.URL+"/sonthy", "sonthy", "pass1234")
+	// Pure passthrough: the share username is not an upstream account (401);
+	// log in with the first site's (UHD) upstream account instead.
+	if resp, _ := doShareLogin(t, panel.URL+"/sonthy", "sonthy", "pass1234"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("share-credential multi login = %d, want 401", resp.StatusCode)
+	}
+	resp, _ := doShareLogin(t, panel.URL+"/sonthy", "real-uhd", "pass-uhd")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("multi login = %d", resp.StatusCode)
 	}
@@ -341,7 +346,10 @@ func TestInPlayerFavoriteSiteSwitchAndEdgeFullJPCO(t *testing.T) {
 	if err := app.db.saveSystemSettings(settings); err != nil {
 		t.Fatalf("saveSystemSettings(true): %v", err)
 	}
-	singleResp, _ := doShareLogin(t, panel.URL+"/single", "single", "pass1234")
+	if singleResp, _ := doShareLogin(t, panel.URL+"/single", "single", "pass1234"); singleResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("share-credential single login = %d, want 401", singleResp.StatusCode)
+	}
+	singleResp, _ := doShareLogin(t, panel.URL+"/single", "real-uhd", "pass-uhd")
 	if singleResp.StatusCode != http.StatusOK {
 		t.Fatalf("single login = %d", singleResp.StatusCode)
 	}
