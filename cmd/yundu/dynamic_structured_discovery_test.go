@@ -228,6 +228,25 @@ func TestPlaybackInfoRewriteDiagnosticCodeIsStableAndSecretFree(t *testing.T) {
 	}
 }
 
+func TestPlaybackInfoItemIDFromRequestPath(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		{path: "/emby/Items/981502/PlaybackInfo", want: "981502"},
+		{path: "/emby/Users/u1/Items/abc-def/PlaybackInfo", want: "abc-def"},
+		{path: "/a9ggzn/emby/Items/123/PlaybackInfo", want: "123"},
+		{path: "/emby/Items/PlaybackInfo", want: ""},
+		{path: "/emby/Library/Media/Updated", want: ""},
+		{path: "", want: ""},
+	}
+	for _, test := range tests {
+		if got := playbackInfoItemID(test.path); got != test.want {
+			t.Fatalf("playbackInfoItemID(%q) = %q, want %q", test.path, got, test.want)
+		}
+	}
+}
+
 func TestPlaybackInfoRelativeExternalDeliveryURLWithRequiredHeadersFailsClosed(t *testing.T) {
 	issuer := newStructuredDiscoveryTestIssuer(t)
 	base := mustStructuredURL(t, "https://api.example.com/Items/abc/PlaybackInfo")
@@ -760,30 +779,38 @@ func TestDynamicParseBudgetEnforcesPerSiteConcurrency(t *testing.T) {
 	if !ok {
 		t.Fatal("compatible profile is unavailable")
 	}
+	// The per-site parse concurrency limit is 4 (globalDynamicMaxSiteConcurrentParses).
 	state := newDynamicSiteState(runtime, limits)
-	releaseFirst, ok := state.acquireParse(1)
-	if !ok {
-		t.Fatal("first parse reservation failed")
-	}
-	releaseSecond, ok := state.acquireParse(1)
-	if !ok {
-		releaseFirst()
-		t.Fatal("second parse reservation failed")
+	var releases []func()
+	for i := 0; i < globalDynamicMaxSiteConcurrentParses; i++ {
+		release, ok := state.acquireParse(1)
+		if !ok {
+			for _, release := range releases {
+				release()
+			}
+			t.Fatalf("parse reservation %d failed", i+1)
+		}
+		releases = append(releases, release)
 	}
 	if release, acquired := state.acquireParse(1); acquired {
 		release()
-		releaseFirst()
-		releaseSecond()
-		t.Fatal("third concurrent parse reservation was accepted")
+		for _, release := range releases {
+			release()
+		}
+		t.Fatal("parse reservation beyond the per-site limit was accepted")
 	}
-	releaseFirst()
-	releaseThird, ok := state.acquireParse(1)
+	releases[0]()
+	releaseExtra, ok := state.acquireParse(1)
 	if !ok {
-		releaseSecond()
+		for _, release := range releases[1:] {
+			release()
+		}
 		t.Fatal("parse capacity was not restored after release")
 	}
-	releaseSecond()
-	releaseThird()
+	for _, release := range releases[1:] {
+		release()
+	}
+	releaseExtra()
 }
 
 func TestCapabilityRoutePinsDialAndStripsCrossOriginSecrets(t *testing.T) {

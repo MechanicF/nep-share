@@ -623,6 +623,22 @@ func playbackInfoRewriteDiagnosticFingerprint(err error) string {
 	return fmt.Sprintf("%x", sum[:4])
 }
 
+// playbackInfoItemID extracts the Emby item ID from a PlaybackInfo request
+// path (.../Items/<id>/PlaybackInfo, optionally under /Users/<uid>/). It
+// returns "" when the path carries none; the ID is only used for
+// diagnostics, never for auth.
+func playbackInfoItemID(path string) string {
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		if strings.EqualFold(part, "Items") && i+1 < len(parts) {
+			if id := parts[i+1]; id != "" && !strings.EqualFold(id, "PlaybackInfo") {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
 func playbackInfoAutomaticFallbackAllowed(err error) bool {
 	return strings.HasPrefix(playbackInfoRewriteDiagnosticCode(err), "url_")
 }

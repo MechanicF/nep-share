@@ -87,6 +87,47 @@ func TestSameDeviceReloginReplacesOldSession(t *testing.T) {
 	}
 }
 
+// Same-device re-login while the old session is still streaming must
+// replace the session locally but NOT log the old token out upstream,
+// or the in-flight video is cut mid-playback.
+func TestSameDeviceReloginSkipsUpstreamLogoutWhileWatching(t *testing.T) {
+	app := newTestApp(t)
+	fake := newFakeShareUpstream(t)
+	site, _ := startShareTestSite(t, app, fake.server.URL)
+	userID := createShareUserWithRouteForTest(t, app, site.ID, 0, "friend")
+
+	registerCleanupTestSession(t, app, userID, site.ID, "upstream-token-old", "dev-1")
+	registerCleanupTestSession(t, app, userID, site.ID, "upstream-token-other", "dev-2")
+
+	// The old session is mid-playback: one active stream.
+	oldHash := shareTokenHash("upstream-token-old")
+	app.pm.shares.mu.Lock()
+	app.pm.shares.activity[oldHash] = &shareSessionActivity{activeStreams: 1, playing: true, lastPlaybackAt: time.Now()}
+	app.pm.shares.mu.Unlock()
+
+	registerCleanupTestSession(t, app, userID, site.ID, "upstream-token-new", "dev-1")
+	hashes := cleanupTestSessionHashes(t, app, userID)
+	if hashes[oldHash] {
+		t.Fatalf("old same-device session was not replaced")
+	}
+	if !hashes[shareTokenHash("upstream-token-new")] {
+		t.Fatalf("new same-device session missing")
+	}
+	if !hashes[shareTokenHash("upstream-token-other")] {
+		t.Fatalf("other device session was wrongly revoked")
+	}
+
+	// The replaced token must NOT be logged out upstream while it is
+	// still streaming (logout is async, so wait briefly first).
+	time.Sleep(300 * time.Millisecond)
+	_, loggedOut := fake.snapshot()
+	for _, tok := range loggedOut {
+		if tok == "upstream-token-old" {
+			t.Fatalf("watching token was logged out upstream, loggedOut=%v", loggedOut)
+		}
+	}
+}
+
 func TestPruneStaleShareSessions(t *testing.T) {
 	app := newTestApp(t)
 	fake := newFakeShareUpstream(t)

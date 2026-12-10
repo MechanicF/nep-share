@@ -50,13 +50,20 @@ const (
 	maxDynamicTargetURLBytes  = 4096
 	maxDynamicResolvedIPCount = 64
 
+	// Burst headroom for PlaybackInfo rewrites: a rewrite holds one parse
+	// slot while minting capabilities, and minting a new authority holds one
+	// DNS worker for the lookup. 32 DNS workers / 8 global parses failed
+	// closed with capacity_limit during evening PlaybackInfo bursts
+	// (2026-12-10), so both are doubled. Memory stays bounded by the
+	// separate parse-memory budgets, and a DNS worker is only a goroutine
+	// blocked in a lookup, so this cannot OOM the host.
 	globalDynamicMaxAuthorities               = 16384
 	globalDynamicMaxActiveCapabilities        = 131072
 	globalDynamicMaxStreams                   = 1024
 	globalDynamicMaxNewAuthoritiesMinute      = 2400
-	globalDynamicMaxDNSWorkers                = 32
-	globalDynamicMaxConcurrentParses          = 8
-	globalDynamicMaxSiteConcurrentParses      = 2
+	globalDynamicMaxDNSWorkers                = 64
+	globalDynamicMaxConcurrentParses          = 16
+	globalDynamicMaxSiteConcurrentParses      = 4
 	globalDynamicMaxParseMemoryBytes          = 256 << 20
 	globalDynamicMaxSiteParseMemoryBytes      = 64 << 20
 	globalDynamicMaxCapabilityMemoryBytes     = 256 << 20

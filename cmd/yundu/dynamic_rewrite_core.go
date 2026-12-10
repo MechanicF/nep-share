@@ -869,6 +869,16 @@ func rewriteDynamicStructuredResponseAccepted(resp *http.Response, issuer *dynam
 			// to the explicit rejection path instead of emitting the unproxied
 			// upstream payload.
 			fallbackSession.rollback()
+			// Log the fallback failure explicitly: the generic rejection
+			// log below only carries the fallback error, losing what the
+			// primary rewrite failed with and which video it was. Only
+			// diagnostic codes and the item ID are logged, never a raw
+			// URL or token.
+			itemID := ""
+			if session.base != nil {
+				itemID = playbackInfoItemID(session.base.Path)
+			}
+			log.Printf("[%s] PlaybackInfo automatic fallback failed: item=%s primary=%s fallback=%s fingerprint=%s profile=%s", issuer.site.Name, itemID, playbackInfoRewriteDiagnosticCode(err), playbackInfoRewriteDiagnosticCode(fallbackErr), playbackInfoRewriteDiagnosticFingerprint(fallbackErr), issuer.policy.profile)
 			if accept != nil && !accept() {
 				return errDynamicCapabilityExpiredDuringUse
 			}

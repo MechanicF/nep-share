@@ -1,5 +1,13 @@
 # 更新记录
 
+## v1.9.3-nep.21
+
+- **PlaybackInfo 503 根因（nouo 视频不能看）**：动态发现容量放宽——DNS worker 池 32→64、全局解析并发 8→16、每站解析并发 2→4，内存预算（全局 256MB / 每站 64MB）不变；晚高峰多人同时点播触发 capacity_limit → 503 的情况应减少。自动 fallback 包不住主视频 URL 时多记一行日志（item ID + 主/ fallback 诊断码 + 档位），不再只剩通用报错。
+- **同设备重登不再掐断正在播的流**：enforceDeviceLimit 的旧 session 替换循环改用 revokeOneSkipLogoutIfWatching，旧 token 正在播时跳过上游登出（代理侧照常拉黑，新请求仍 401），只跳过源站侧注销；管理员踢人、切服清理、过期吊销仍永远上游登出。
+- **容器内存隔离（P0-1）**：yundu 加 mem_limit 512m、mem_reservation 256m、GOMEMLIMIT=400MiB；新增内存检查脚本（每 5 分钟 cron，主机可用内存 <512MB 警告、<256MB 严重，yundu 用量 ≥80% 告警，写日志不重启不杀进程）。
+- **assetCache 重构（P0-2）**：全局单锁改为读写锁 + 64 分片 per-key 锁，磁盘 I/O 不再持全局锁；缓存命中不再回写 meta 文件；预算按每站点内存索引增量维护，每进程每站点目录只扫描一次；已知长度响应改为流式落盘（边发边写临时文件，读完才入缓存）。
+- **仪表盘慢刷改调分页接口（P0-3）**：60 秒慢刷不再拉 299 个账号的全量数组，改调 shareApi.listPage({ page: 1, limit: 1 }) 直接读信封里的 online 总数。
+
 ## v1.9.3-nep.20
 
 - **分享账号列表服务端分页**：GET /api/share-users 带 page / limit / q / status 任一参数时返回分页信封（users、total、page、limit、counts、online、traffic_used），默认每页 50 条、上限 200，limit=all 返回全量信封（拖拽排序用）；搜索与状态筛选在服务端做，counts、在线数与总流量按全量算，筛选页签数字不变；不带分页参数仍返回裸数组，老调用方（仪表盘等）不受影响；列表 15 秒刷新只刷当前页。

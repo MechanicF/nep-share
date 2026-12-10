@@ -2537,7 +2537,7 @@ func (rt *shareUserRuntime) enforceDeviceLimit(userID, siteID int64, keepHash, d
 		}
 	}
 	for _, session := range stale {
-		if err := rt.revokeOne(session); err != nil {
+		if err := rt.revokeOneSkipLogoutIfWatching(session); err != nil {
 			return err
 		}
 	}
@@ -2983,9 +2983,41 @@ func (rt *shareUserRuntime) revokeOne(session shareStoredSession) error {
 	return rt.revokeSession(session.TokenHash, nil)
 }
 
+// revokeOneSkipLogoutIfWatching is revokeOne for the same-device re-login
+// replacement: see revokeSessionSkipLogoutIfWatching.
+func (rt *shareUserRuntime) revokeOneSkipLogoutIfWatching(session shareStoredSession) error {
+	return rt.revokeSessionSkipLogoutIfWatching(session.TokenHash)
+}
+
 // Re-read the session under the store lock so a kick logs out the token that
 // actually owns the session, even if it moved to a different site meanwhile.
 func (rt *shareUserRuntime) revokeSession(tokenHash string, expected *shareSessionEntry) error {
+	return rt.revokeSessionWithLogoutPolicy(tokenHash, expected, false)
+}
+
+// revokeSessionSkipLogoutIfWatching revokes the session locally but leaves
+// the upstream token valid when the session is still streaming. It is only
+// for the same-device re-login replacement in enforceDeviceLimit: the user
+// just signed in again (clients re-authenticate often) and did not ask to
+// kill the in-flight video. An admin kick, site-switch cleanup or any other
+// revoke keeps the old behavior and always logs out upstream, even while
+// the session is watching.
+func (rt *shareUserRuntime) revokeSessionSkipLogoutIfWatching(tokenHash string) error {
+	return rt.revokeSessionWithLogoutPolicy(tokenHash, nil, true)
+}
+
+func (rt *shareUserRuntime) revokeSessionWithLogoutPolicy(tokenHash string, expected *shareSessionEntry, skipLogoutIfWatching bool) error {
+	// Snapshot playback state before revocation deletes the activity
+	// record. The proxy still blocks the old token for new requests (it
+	// lands in the revoked map); only the upstream logout is skipped,
+	// and the skip is logged.
+	watching := false
+	if skipLogoutIfWatching {
+		rt.mu.RLock()
+		act := rt.activity[tokenHash]
+		watching = act != nil && act.isWatching(time.Now())
+		rt.mu.RUnlock()
+	}
 	rt.sessionStoreMu.Lock()
 	if expected != nil {
 		rt.mu.RLock()
@@ -3000,6 +3032,18 @@ func (rt *shareUserRuntime) revokeSession(tokenHash string, expected *shareSessi
 	rt.sessionStoreMu.Unlock()
 	if err != nil {
 		return err
+	}
+	if watching {
+		siteName := ""
+		if rt.pm != nil {
+			rt.pm.mu.RLock()
+			if inst := rt.pm.proxies[session.SiteID]; inst != nil {
+				siteName = inst.Site.Name
+			}
+			rt.pm.mu.RUnlock()
+		}
+		log.Printf("[%s] skip upstream logout for revoked session: still watching (token %s)", siteName, shortShareTokenHash(tokenHash))
+		return nil
 	}
 	rt.logoutStoredShareSession(context.Background(), session)
 	return nil
