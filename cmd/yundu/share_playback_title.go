@@ -201,6 +201,13 @@ func (rt *shareUserRuntime) preparePlaybackTitleReport(inst *ProxyInstance, toke
 	if egress, ok := edgeEgressTargetFrom(r.Context()); ok {
 		background = withEdgeEgressTarget(background, egress)
 	}
+	clientHdrs := extractShareHandoffClientHeaders(r)
+	clientHdrs.ClientName = firstNonEmptyString(clientHdrs.ClientName, entry.clientName)
+	clientHdrs.DeviceName = firstNonEmptyString(clientHdrs.DeviceName, entry.deviceName)
+	clientHdrs.DeviceID = firstNonEmptyString(clientHdrs.DeviceID, entry.deviceID)
+	if clientHdrs != (shareHandoffClientHeaders{}) {
+		background = context.WithValue(background, shareHandoffClientHeadersKey{}, clientHdrs)
+	}
 	userAgent := r.UserAgent()
 	return func() {
 		rt.trackPlaybackTitle(background, inst, tokenHash, entry, report, userAgent, report.at)
@@ -282,9 +289,22 @@ func newPlaybackTitleFetchFunc(transport http.RoundTripper, target *url.URL, pol
 		if err != nil {
 			return playbackItemMetadata{}
 		}
+		clientHdrs := shareHandoffClientHeadersFromContext(ctx)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("Accept-Encoding", "gzip")
-		req.Header.Set("User-Agent", sanitizeShareHandoffUserAgent(userAgent))
+		req.Header.Set("User-Agent", sanitizeShareHandoffUserAgent(firstNonEmptyString(userAgent, clientHdrs.UserAgent)))
+		authClient := quoteEmbyAuthValue(clientHdrs.ClientName, defaultUpstreamEmbyClient)
+		authDevice := quoteEmbyAuthValue(clientHdrs.DeviceName, defaultUpstreamEmbyDevice)
+		rawDeviceID := strings.TrimSpace(clientHdrs.DeviceID)
+		if rawDeviceID == "" {
+			rawDeviceID = newNeutralEmbyDeviceID()
+		}
+		authDeviceID := quoteEmbyAuthValue(rawDeviceID, defaultUpstreamEmbyDevice)
+		authVersion := quoteEmbyAuthValue(clientHdrs.ClientVersion, defaultUpstreamEmbyClientVersion)
+		req.Header.Set("X-Emby-Authorization", fmt.Sprintf(
+			`MediaBrowser Client="%s", Device="%s", DeviceId="%s", Version="%s"`,
+			authClient, authDevice, authDeviceID, authVersion,
+		))
 		req.Header.Set("X-Emby-Token", token)
 		applyUAHeaderPolicy(req.Header, policy)
 		headers.apply(req.Header, &endpoint)
