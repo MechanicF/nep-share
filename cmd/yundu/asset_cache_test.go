@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -290,5 +292,194 @@ func TestPrepareAssetCacheResponseSupportsChunkedBodies(t *testing.T) {
 	hit, err := cache.read(cacheReq, time.Now())
 	if err != nil || hit == nil || string(hit.body) != "chunked-image" {
 		t.Fatalf("cached hit=%#v err=%v", hit, err)
+	}
+}
+
+func TestAssetCacheHitDoesNotRewriteMeta(t *testing.T) {
+	cache := newAssetCache(t.TempDir())
+	site := Site{ID: 41, AssetCacheEnabled: true, AssetCacheTTLSec: 3600, AssetCacheMaxBytes: 16 << 20, AssetCacheRules: "*/file/*"}
+	target, _ := url.Parse("https://media.example/file/a.jpg")
+	request := httptest.NewRequest(http.MethodGet, "https://proxy.example/file/a.jpg", nil)
+	cacheReq := cache.request(site, request, target)
+	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"image/jpeg"}}}
+	now := time.Now()
+	if err := cache.write(site, cacheReq, response, []byte("body"), now); err != nil {
+		t.Fatal(err)
+	}
+	metaBefore, err := os.ReadFile(cacheReq.metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoBefore, err := os.Stat(cacheReq.metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	hit, err := cache.read(cacheReq, now.Add(time.Minute))
+	if err != nil || hit == nil {
+		t.Fatalf("hit=%v err=%v", hit != nil, err)
+	}
+	metaAfter, err := os.ReadFile(cacheReq.metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(metaBefore) != string(metaAfter) {
+		t.Fatal("cache hit rewrote the meta file on disk")
+	}
+	infoAfter, err := os.Stat(cacheReq.metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !infoAfter.ModTime().Equal(infoBefore.ModTime()) {
+		t.Fatal("cache hit changed meta mtime")
+	}
+}
+
+func TestAssetCacheConcurrentReadWrite(t *testing.T) {
+	cache := newAssetCache(t.TempDir())
+	site := Site{ID: 42, AssetCacheEnabled: true, AssetCacheTTLSec: 3600, AssetCacheMaxBytes: 1 << 20, AssetCacheRules: "*/file/*"}
+	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"image/jpeg"}}}
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				name := fmt.Sprintf("w%d-%d", w, i)
+				target, _ := url.Parse("https://media.example/file/" + name + ".jpg")
+				request := httptest.NewRequest(http.MethodGet, "https://proxy.example/file/"+name+".jpg", nil)
+				req := cache.request(site, request, target)
+				if err := cache.write(site, req, response, []byte("data-"+name), time.Now()); err != nil {
+					t.Error(err)
+					return
+				}
+				if _, err := cache.read(req, time.Now()); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	_, total, err := cache.sizeBySite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total > site.AssetCacheMaxBytes {
+		t.Fatalf("indexed total %d exceeds budget %d", total, site.AssetCacheMaxBytes)
+	}
+}
+
+func TestAssetCacheIndexBuildsFromDisk(t *testing.T) {
+	dir := t.TempDir()
+	first := newAssetCache(dir)
+	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"image/jpeg"}}}
+	now := time.Now()
+	write := func(c *assetCache, siteID int64, name, body string) {
+		t.Helper()
+		site := Site{ID: siteID, AssetCacheEnabled: true, AssetCacheTTLSec: 3600, AssetCacheMaxBytes: 16 << 20, AssetCacheRules: "*/file/*"}
+		target, _ := url.Parse("https://media.example/file/" + name + ".jpg")
+		request := httptest.NewRequest(http.MethodGet, "https://proxy.example/file/"+name+".jpg", nil)
+		if err := c.write(site, c.request(site, request, target), response, []byte(body), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(first, 45, "one", "12345")
+	write(first, 45, "two", "123")
+	// A fresh instance on the same directory must rebuild the index from
+	// disk instead of assuming an empty cache.
+	second := newAssetCache(dir)
+	sizes, total, err := second.sizeBySite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sizes[45] != 8 || total != 8 {
+		t.Fatalf("sizes=%v total=%d, want site 45=8 total=8", sizes, total)
+	}
+	// Eviction still works on the rebuilt index.
+	small := Site{ID: 45, AssetCacheEnabled: true, AssetCacheTTLSec: 3600, AssetCacheMaxBytes: 5, AssetCacheRules: "*/file/*"}
+	target, _ := url.Parse("https://media.example/file/three.jpg")
+	request := httptest.NewRequest(http.MethodGet, "https://proxy.example/file/three.jpg", nil)
+	if err := second.write(small, second.request(small, request, target), response, []byte("12345"), now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, total, err := second.sizeBySite(); err != nil || total > 5 {
+		t.Fatalf("after eviction total=%d err=%v, want <= 5", total, err)
+	}
+}
+
+func TestPrepareAssetCacheResponseStreamsKnownLengthBody(t *testing.T) {
+	cache := newAssetCache(t.TempDir())
+	site := Site{ID: 43, AssetCacheEnabled: true, AssetCacheTTLSec: 3600, AssetCacheMaxBytes: 16 << 20, AssetCacheRules: "*/file/*"}
+	target, _ := url.Parse("https://media.example/file/poster.jpg")
+	inbound := httptest.NewRequest(http.MethodGet, "https://proxy.example/file/poster.jpg", nil)
+	cacheReq := cache.request(site, inbound, target)
+	request := inbound.WithContext(context.WithValue(inbound.Context(), assetCacheContextKey{}, cacheReq))
+	body := strings.Repeat("x", 1<<20)
+	response := &http.Response{
+		StatusCode:    http.StatusOK,
+		Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+		ContentLength: int64(len(body)),
+		Body:          io.NopCloser(strings.NewReader(body)),
+		Request:       request,
+	}
+	if err := prepareAssetCacheResponse(response, cache, site); err != nil {
+		t.Fatal(err)
+	}
+	if response.Header.Get("X-Meridian-Cache") != "MISS" {
+		t.Fatalf("cache header=%q want MISS", response.Header.Get("X-Meridian-Cache"))
+	}
+	buf := make([]byte, 32<<10)
+	var got []byte
+	for {
+		n, err := response.Body.Read(buf)
+		got = append(got, buf[:n]...)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = response.Body.Close()
+	if string(got) != body {
+		t.Fatal("streamed body mismatch")
+	}
+	hit, err := cache.read(cacheReq, time.Now())
+	if err != nil || hit == nil || string(hit.body) != body {
+		t.Fatalf("streamed body was not cached: hit=%v err=%v", hit != nil, err)
+	}
+}
+
+func TestPrepareAssetCacheResponseDiscardsPartialBody(t *testing.T) {
+	cache := newAssetCache(t.TempDir())
+	site := Site{ID: 44, AssetCacheEnabled: true, AssetCacheTTLSec: 3600, AssetCacheMaxBytes: 16 << 20, AssetCacheRules: "*/file/*"}
+	target, _ := url.Parse("https://media.example/file/poster.jpg")
+	inbound := httptest.NewRequest(http.MethodGet, "https://proxy.example/file/poster.jpg", nil)
+	cacheReq := cache.request(site, inbound, target)
+	request := inbound.WithContext(context.WithValue(inbound.Context(), assetCacheContextKey{}, cacheReq))
+	body := "partial-image"
+	response := &http.Response{
+		StatusCode:    http.StatusOK,
+		Header:        http.Header{"Content-Type": []string{"image/jpeg"}},
+		ContentLength: int64(len(body)),
+		Body:          io.NopCloser(strings.NewReader(body)),
+		Request:       request,
+	}
+	if err := prepareAssetCacheResponse(response, cache, site); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 3)
+	if _, err := response.Body.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	// Client disconnects before EOF: nothing may be cached.
+	_ = response.Body.Close()
+	hit, err := cache.read(cacheReq, time.Now())
+	if err != nil || hit != nil {
+		t.Fatalf("partial body was cached: hit=%v err=%v", hit != nil, err)
+	}
+	if _, err := os.Stat(cacheReq.bodyPath); !os.IsNotExist(err) {
+		t.Fatalf("partial body file left on disk, stat err=%v", err)
 	}
 }

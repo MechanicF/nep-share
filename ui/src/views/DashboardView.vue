@@ -6,14 +6,17 @@ import AreaChart from '@/components/charts/AreaChart.vue'
 import AnalyticsTab from '@/components/dashboard/AnalyticsTab.vue'
 import UiProgress from '@/components/ui/UiProgress.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
-import { dashboardApi, shareApi, type DashboardInsights, type LiveShareSession, type ShareUser, type TrafficSnapshot, type TrendResponse } from '@/api'
+import { dashboardApi, shareApi, type DashboardInsights, type LiveShareSession, type TrafficSnapshot, type TrendResponse } from '@/api'
 import { errorMessage, toast } from '@/stores/toast'
 import { formatBpsText, formatByteRate, formatBytes, relativeTime } from '@/utils/format'
 
 const router = useRouter()
 const snapshot = ref<TrafficSnapshot | null>(null)
 const insights = ref<DashboardInsights | null>(null)
-const shares = ref<ShareUser[]>([])
+// The dashboard only shows the online device count from the share list,
+// never the user rows, so loadSide fetches the paged envelope (limit 1)
+// and reads its online total instead of the full legacy array.
+const sharesOnline = ref(0)
 const liveSessions = ref<LiveShareSession[]>([])
 const kickingSessionId = ref('')
 const showAllSessions = ref(false)
@@ -57,9 +60,9 @@ const loadTrend = async () => {
   }
 }
 async function loadSide() {
-  const [i, s] = await Promise.allSettled([dashboardApi.insights(), shareApi.list()])
+  const [i, s] = await Promise.allSettled([dashboardApi.insights(), shareApi.listPage({ page: 1, limit: 1 })])
   if (i.status === 'fulfilled') insights.value = i.value
-  if (s.status === 'fulfilled') shares.value = s.value
+  if (s.status === 'fulfilled') sharesOnline.value = s.value.online
 }
 
 let fast: ReturnType<typeof setInterval> | undefined
@@ -140,7 +143,7 @@ const current = computed(() => {
   const last = points[points.length - 1]
   return { down: last?.download_bps || 0, up: last?.upload_bps || 0 }
 })
-const online = computed(() => liveSessions.value.length || shares.value.reduce((n, u) => n + (u.session_count || 0), 0))
+const online = computed(() => liveSessions.value.length || sharesOnline.value)
 const watchingSessions = computed(() => liveSessions.value.filter(s => s.playing))
 const pausedCount = computed(() => watchingSessions.value.filter(s => s.now_playing_paused).length)
 const playingCount = computed(() => watchingSessions.value.length - pausedCount.value)

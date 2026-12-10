@@ -66,6 +66,11 @@ describe('仪表盘用户播放详情', () => {
     })
     try {
       await flushPromises()
+      // The dashboard slow refresh must not pull the full legacy share list:
+      // it only needs the online count, so loadSide asks for one page of
+      // one row and reads the envelope's online total.
+      expect(list).not.toHaveBeenCalled()
+      expect(listPage).toHaveBeenCalledWith({ page: 1, limit: 1 })
       expect(wrapper.get('.live-media-title').text()).toBe('三体 S01E03')
       expect(wrapper.get('.live-media-time').text()).toBe('00:00 / 46:02')
       expect(wrapper.get('.pill.rate').text()).toBe('1.50 MB/s')
