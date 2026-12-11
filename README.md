@@ -11,7 +11,7 @@
 
 [![Release](https://img.shields.io/github/v/release/MechanicF/nep-share?style=flat-square&color=f95725&label=Release)](https://github.com/MechanicF/nep-share/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/MechanicF/nep-share/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/MechanicF/nep-share/actions/workflows/ci.yml)
-[![Docker](https://img.shields.io/badge/GHCR-nep-share-2496ed?style=flat-square&logo=docker&logoColor=white)](https://github.com/MechanicF/nep-share/pkgs/container/nep-share)
+[![Docker](https://img.shields.io/badge/GHCR-yundu-2496ed?style=flat-square&logo=docker&logoColor=white)](https://github.com/MechanicF/nep-share/pkgs/container/yundu)
 [![Go](https://img.shields.io/badge/Go-1.26+-00add8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/github/license/MechanicF/nep-share?style=flat-square&color=16a34a)](LICENSE)
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-111827?style=flat-square)](https://linux.do)
@@ -25,7 +25,7 @@
 ## 为什么做 NEP Share？
 
 - **手里有多台线路鸡 / NAT 小鸡，想按三网就近加速 Emby**：一台主控统一管理，从机仅一个轻量 Go Agent（内存约 `15–25 MB`，支持 Debian / Ubuntu / Alpine / NAT 端口映射），电信 / 联通 / 移动各自按优先级、负载均衡与分时避峰自动调度。
-- **想把 Emby 安全分享给亲友，不想暴露源站密码，也不想折腾多套地址**：给朋友发独立账号 + 专属固定后缀（如 `/alice`），源站账号由朋友自己登录，NEP Share 只做反代；朋友在自助页拖拽即可无感切服（正在播放不中断，看完自动切），还能防朋友忘关海外代理烧双倍流量。
+- **想把 Emby 安全分享给亲友，不想暴露源站密码，也不想折腾多套地址**：给朋友发独立账号 + 专属固定后缀（如 `/alice`），朋友用自己的源站账号登录，NEP Share 只做反代、不代登；多服时朋友在自助页“服务器地址”一节按每个服的个人路由地址添加，打开对应地址即直达该服（切服时正在播放的视频不会被打断），还能防朋友忘关海外代理烧双倍流量。
 - **遇到限 IP 的严格源站或赠送弹幕 API**：支持**同源单 IP 全链路**与**指定从机出口弹幕反代**（Fail-Closed 强绑定，从机离线直接拒绝，绝不回落主机 IP 泄露），且弹幕与分享账号有效期实时联动。
 
 ---
@@ -46,14 +46,16 @@
   <tr>
     <td width="50%">
       <img src="docs/screenshots/share-users.png" alt="分享账号与按用户分配弹幕" />
-      <p align="center"><b>分享账号管理 & 按用户灵活分配弹幕</b><br/><sub>拖拽调整首选 Emby 服，弹幕源与站点解耦、跨站按人分配</sub></p>
+      <p align="center"><b>分享账号管理 & 按用户灵活分配弹幕</b><br/><sub>服务端分页、搜索与筛选；弹幕源与站点解耦、跨站按人分配</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/share-self.png" alt="朋友自助页" />
-      <p align="center"><b>朋友自助页（/me）</b><br/><sub>客户端固定地址、拖拽切服、专属弹幕地址与播放器填写指引</sub></p>
+      <p align="center"><b>朋友自助页（/me）</b><br/><sub>每服一个个人路由地址、专属弹幕地址与播放器填写指引</sub></p>
     </td>
   </tr>
 </table>
+
+> 注：自助页截图为 `v1.9.3-nep.22` 之前版本；自 `nep.23` 起“客户端固定地址”与拖拽切服两块已移除，改为在“服务器地址”一节按服添加个人路由地址。
 
 ---
 
@@ -69,7 +71,7 @@
 
 ### 2. 严格源站保护 & 弹幕服务反代
 - **同源单 IP 全链路模式**：针对限制多 IP / 跨区登录的严格 Emby 站，可将站点设为「同源单 IP 全链路」——登录、API、WebSocket、视频播放与注销全程经同一从机加密隧道（`/_yundu/egress` AES-256-GCM）出站，从机离线时 **Fail-Closed** 拒绝回落，绝不泄露主机 IP。
-- **多源站账号负载均衡与故障切换**：同一站点保存多个源站号时，自动选择活跃会话最少的账号切服，遇 `401 / 403 / 429` 自动切换备用号。
+- **多源站账号负载均衡与故障切换（仅用于切服）**：同一站点保存多个源站账号时，切服按活跃会话最少排序、遇 `401 / 403 / 429` 自动换备用号；首次登录不换凭证，始终用朋友自己的源站账号直通。
 - **专属弹幕服务（v1.5.10 新增）**：
   - 管理端可配置多个上游弹幕 API（隐藏上游地址与密钥）并绑定指定从机出口（同样 Fail-Closed 防泄露，支持一键连通性测试）；
   - **与 Emby 站点完全解耦**：在「分享账号」中可按用户灵活分配任意弹幕源（看其他 Emby 站点也能共用同一弹幕源）；
@@ -77,10 +79,10 @@
   - 分享用户自助页提供独立「弹幕服务」卡片、一键复制与 **SenPlayer / Forward / Hills / Yamby** 填写指引。
 
 ### 3. 亲友分享账号 & 自助体验
-- **专属固定入口 + 无感切服**：为朋友分配专属后缀（如 `https://emby.example.com/alice`），客户端只需填这一个地址；朋友登录网页拖拽即可切换 Emby 服，**正在看片时不会中断，关闭视频后自动生效**。
-- **精细配额与风控**：有效期（含续期）、流量额度与每月固定重置日、同时在线设备上限、全局限速、客户端黑/白名单（防下载器与刮削脚本）、单设备精确踢下线、过期/超额自动本地拉黑并向源站注销。
+- **专属固定入口 + 个人路由地址**：为朋友分配专属后缀（如 `https://emby.example.com/alice`），客户端只需填这一个地址；朋友用自己的源站账号登录，NEP Share 只做反代。多个服时，朋友在自助页“服务器地址”一节按每个服的个人路由地址添加，打开对应地址即直达该服；切服通过无缝换服完成——新服登录成功后才切换，失败则保留当前会话，正在播放的视频不会被打断。
+- **轻量登记，风控只留必要的**：朋友登录成功即登记 session，面板“已登录设备”可见；默认不限流量、不限设备。管理端仍可设有效期、流量额度与限速：过期 / 超额 / 停用的账号会在请求时被拦截（登录本身不拦截）；同时在线路数在播放请求时限流；设备数量上限只在管理员编辑账号时执行一次，登录时不强制踢人。同设备重复登录会替换旧会话，闲置 30 天以上的会话会被定期清理。
 - **兑换码 / 卡密自助**：支持批量生成**续期码**与**开号兑换码**，朋友在自助页自助续期或在登录页凭码注册并自动分配专属后缀。
-- **完善运维**：仪表盘实时观影监控、内置单线程回国测速、从机面板一键远程升级（SHA-256 校验原子替换）、Cloudflare 泛域名证书自动续期、加密备份/还原、Telegram Bot 管理与告警。
+- **完善运维**：仪表盘实时观影监控、内置单线程回国测速、从机面板一键远程升级（SHA-256 校验原子替换，升级到面板的基础版本）、Cloudflare 泛域名证书自动续期、加密备份/还原、Telegram Bot 管理与告警。
 
 ---
 
@@ -112,15 +114,18 @@ flowchart LR
 ```yaml
 services:
   yundu:
-    image: ghcr.io/sonthyr/yundu:latest
+    image: ghcr.io/mechanicf/yundu:v1.9.3-nep.24
     container_name: yundu
     restart: unless-stopped
+    # 小内存主机建议保留内存上限，避免解析高峰挤占整机
+    mem_limit: 512m
     ports:
       - "9090:9090"
     volumes:
       - ./data:/app/data
     environment:
       - TZ=Asia/Shanghai
+      - GOMEMLIMIT=400MiB
 ```
 
 启动并查看首次初始化令牌（`SETUP_TOKEN`）：
@@ -132,7 +137,9 @@ docker compose logs yundu
 
 打开 `http://<服务器IP>:9090`，使用日志中打印的 `SETUP_TOKEN` 创建管理员账号即可开始使用（生产环境建议在前端反代 HTTPS 或在面板内直接配置域名与 TLS 证书）。
 
-> **升级镜像**：执行 `docker compose pull && docker compose up -d` 即可平滑升级，数据库与配置自动迁移保留。
+> **升级镜像**：把 `image` 的 tag 改成新发布的 `v1.9.3-nep.N`，执行 `docker compose pull && docker compose up -d` 即可平滑升级，数据库与配置自动迁移保留。请用带 `-nep.N` 的固定 tag，不要用 `latest`。
+>
+> ⚠️ **不要点面板里的“检查更新 / 一键更新”**：它查询的是上游 SonthyR/EMBY 的发布，显示的“有新版”与 fork 的版本线无关；fork 没有合入一键热更新，点了只会提示不可用。升级请用上面说的换镜像 tag 方式。
 
 ### 方式二：Linux 一键安装脚本（裸机 systemd）
 
@@ -181,6 +188,7 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -o yundu ./cmd/yundu
 ## 版本与开源致谢
 
 - 最新发布：`v1.9.3-nep.24` · [完整更新记录](CHANGELOG.md) · [Releases](https://github.com/MechanicF/nep-share/releases)
+- **版本号说明**：`v1.9.3-nep.24` 里 `v1.9.3` 是上游 Yundu 的基线版本，`-nep.24` 是本 fork 在该基线上的第 24 次修订；只升 `-nep.N` 不动基线，基线升级时另行说明。
 - **开源协议**：[MIT License](LICENSE)
 - **致谢上游**：NEP Share 基于 [SonthyR/EMBY](https://github.com/SonthyR/EMBY)（Yundu）二次开发，Yundu 基于 [snnabb/Meridian](https://github.com/snnabb/Meridian) `v1.14.2`（MIT）二次开发，完整保留原作者版权声明；上游原始说明见 [docs/MERIDIAN-README.md](docs/MERIDIAN-README.md)。
 - **社区交流**：欢迎在 [LINUX DO](https://linux.do) 社区交流使用体验与优化建议。
