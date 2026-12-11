@@ -564,10 +564,12 @@ func (rt *shareUserRuntime) maybeHandoffEdgeFull(
 
 	cred, hasCred := rt.handoffCredentials(site.ID, entry.siteAccountID)
 	if !hasCred {
-		if eval.currentRoutable {
-			return 0, ""
-		}
-		return http.StatusServiceUnavailable, "当前绑定的从机离线且未找到可用源站账号，请重新登录"
+		// No credentials to rebind the session. Do not 503 here: let the
+		// request proceed so the proxy path can serve it — from the bound
+		// node if it is healthy, or from the temporary master fallback
+		// if the node is down. The session stays bound to its node so a
+		// later request can rebind it (async rebind).
+		return 0, ""
 	}
 
 	oldNodeID := entry.egressNodeID

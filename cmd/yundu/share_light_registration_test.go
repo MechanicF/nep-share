@@ -22,7 +22,7 @@ func newLightRegPanelSetup(t *testing.T) (*App, *fakeTaggedEmby, *Site, int64, *
 	input, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "ws",
 		Password:    "secret123",
-		RoutePrefix: "ws",
+		RoutePrefix: strPtr("ws"),
 		Sites:       []ShareUserSiteInput{{SiteID: site.ID}},
 	}, 0, true)
 	if err != nil {

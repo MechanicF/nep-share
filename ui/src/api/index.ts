@@ -206,12 +206,6 @@ export interface MyAccount extends ShareUser {
   edge_ip_alert?: ShareSelfEdgeIPAlert
 }
 
-export interface MyAccountOrderResponse extends MyAccount {
-  revoked: number
-  draining: number
-  seamless?: number
-}
-
 export interface MyAccountRedeemResponse extends MyAccount {
   redeem_summary: string
 }
@@ -220,7 +214,6 @@ export const meApi = {
   login: (username: string, password: string) => api.post<{ username: string; share_account: boolean }>('/api/me/login', { username, password }),
   logout: () => api.post<{ logged_out: boolean }>('/api/me/logout'),
   get: () => api.get<MyAccount>('/api/me'),
-  reorderSites: (siteIds: number[]) => api.put<MyAccountOrderResponse>('/api/me/sites/order', { site_ids: siteIds }),
   kick: () => api.post<{ revoked: number }>('/api/me/kick'),
   kickSession: (sessionId: string) => api.post<{ revoked: boolean }>(`/api/me/sessions/${encodeURIComponent(sessionId)}/kick`),
   redeem: (code: string) => api.post<MyAccountRedeemResponse>('/api/me/redeem', { code }),

@@ -195,13 +195,6 @@ type shareSelfView struct {
 	EdgeIPAlert *shareSelfEdgeIPAlert `json:"edge_ip_alert,omitempty"`
 }
 
-type shareSelfOrderResponse struct {
-	shareSelfView
-	Revoked  int `json:"revoked"`
-	Draining int `json:"draining"`
-	Seamless int `json:"seamless"`
-}
-
 func (a *App) buildShareSelfNetwork(r *http.Request) *shareSelfNetwork {
 	if r == nil {
 		return nil
@@ -313,7 +306,7 @@ func (a *App) buildShareSelfView(user *storedShareUser, r *http.Request) shareSe
 	return view
 }
 
-// GET /api/me, PUT /api/me/sites/order, POST /api/me/kick, POST /api/me/password
+// GET /api/me, POST /api/me/kick, POST /api/me/password
 func (a *App) handleShareSelf(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	user, err := a.shareSessionUser(r)
@@ -333,65 +326,6 @@ func (a *App) handleShareSelf(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.jsonOK(w, a.buildShareSelfView(user, r))
-	case "sites/order":
-		if r.Method != http.MethodPut {
-			a.jsonErr(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		var req struct {
-			SiteIDs []int64 `json:"site_ids"`
-		}
-		if err := decodeJSONBody(w, r, &req); err != nil {
-			a.jsonErr(w, http.StatusBadRequest, "invalid request")
-			return
-		}
-		if len(req.SiteIDs) != len(user.Sites) || len(req.SiteIDs) == 0 {
-			a.jsonErr(w, http.StatusBadRequest, "服务器排序列表不完整")
-			return
-		}
-		allowed := make(map[int64]bool, len(user.Sites))
-		for _, site := range user.Sites {
-			allowed[site.SiteID] = true
-		}
-		seen := make(map[int64]bool, len(req.SiteIDs))
-		for _, siteID := range req.SiteIDs {
-			if !allowed[siteID] || seen[siteID] {
-				a.jsonErr(w, http.StatusBadRequest, "服务器排序列表无效")
-				return
-			}
-			seen[siteID] = true
-		}
-		tx, err := a.db.db.Begin()
-		if err != nil {
-			a.jsonErr(w, http.StatusInternalServerError, "排序保存失败")
-			return
-		}
-		defer tx.Rollback()
-		for index, siteID := range req.SiteIDs {
-			if _, err := tx.Exec(`UPDATE share_user_sites SET sort_order=? WHERE share_user_id=? AND site_id=?`, index+1, user.ID, siteID); err != nil {
-				a.jsonErr(w, http.StatusInternalServerError, "排序保存失败")
-				return
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			a.jsonErr(w, http.StatusInternalServerError, "排序保存失败")
-			return
-		}
-		a.reloadShareUsers()
-		revoked, draining, seamless := 0, 0, 0
-		if a.pm != nil && a.pm.shares != nil {
-			revoked, draining, seamless = a.pm.shares.reconcileSiteSwitch(user.ID, false)
-		}
-		updated, err := a.db.getShareUser(user.ID)
-		if err != nil {
-			updated = user
-		}
-		a.jsonOK(w, shareSelfOrderResponse{
-			shareSelfView: a.buildShareSelfView(updated, r),
-			Revoked:       revoked,
-			Draining:      draining,
-			Seamless:      seamless,
-		})
 	case "kick":
 		if r.Method != http.MethodPost {
 			a.jsonErr(w, http.StatusMethodNotAllowed, "method not allowed")

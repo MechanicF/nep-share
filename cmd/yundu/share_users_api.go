@@ -28,36 +28,36 @@ type ShareUserSite struct {
 }
 
 type ShareUser struct {
-	ID               int64                `json:"id"`
-	Username         string               `json:"username"`
-	Password         string               `json:"password,omitempty"` // #nosec G117 -- authorized share-user memo for the administrator.
-	RoutePrefix      string               `json:"route_prefix"`
-	RouteURL         string               `json:"route_url,omitempty"`
-	Note             string               `json:"note"`
-	Enabled          bool                 `json:"enabled"`
-	IsAdmin          bool                 `json:"is_admin,omitempty"`
-	AllSites         bool                 `json:"all_sites,omitempty"`
-	ExpiresAt        string               `json:"expires_at"`
-	TrafficQuota     int64                `json:"traffic_quota"`
-	TrafficUsed      int64                `json:"traffic_used"`
-	Status               string               `json:"status"`
-	SessionCount         int                  `json:"session_count"`
-	ActiveStreams        int                  `json:"active_streams"`
-	DrainingSessions     int                  `json:"draining_sessions,omitempty"`
-	MaxDevices           int                  `json:"max_devices"`
-	MaxConcurrentStreams int                  `json:"max_concurrent_streams"`
-	SpeedLimit           int                  `json:"speed_limit"`
-	ResetDay         int                  `json:"traffic_reset_day"`
-	NextResetAt      string               `json:"next_reset_at,omitempty"`
-	ActiveSiteID     int64                `json:"active_site_id,omitempty"`
-	ActiveSiteName   string               `json:"active_site_name,omitempty"`
-	Sites            []ShareUserSite          `json:"sites"`
-	Sessions         []shareStoredSession     `json:"sessions,omitempty"`
-	DanmakuSourceIDs []int64                  `json:"danmaku_source_ids"`
-	DanmakuSources   []shareSelfDanmakuSource `json:"danmaku_sources,omitempty"`
-	CreatedAt        string                   `json:"created_at"`
-	UpdatedAt        string                   `json:"updated_at"`
-	LastWatchedAt    string                   `json:"last_watched_at,omitempty"`
+	ID                   int64                    `json:"id"`
+	Username             string                   `json:"username"`
+	Password             string                   `json:"password,omitempty"` // #nosec G117 -- authorized share-user memo for the administrator.
+	RoutePrefix          string                   `json:"route_prefix"`
+	RouteURL             string                   `json:"route_url,omitempty"`
+	Note                 string                   `json:"note"`
+	Enabled              bool                     `json:"enabled"`
+	IsAdmin              bool                     `json:"is_admin,omitempty"`
+	AllSites             bool                     `json:"all_sites,omitempty"`
+	ExpiresAt            string                   `json:"expires_at"`
+	TrafficQuota         int64                    `json:"traffic_quota"`
+	TrafficUsed          int64                    `json:"traffic_used"`
+	Status               string                   `json:"status"`
+	SessionCount         int                      `json:"session_count"`
+	ActiveStreams        int                      `json:"active_streams"`
+	DrainingSessions     int                      `json:"draining_sessions,omitempty"`
+	MaxDevices           int                      `json:"max_devices"`
+	MaxConcurrentStreams int                      `json:"max_concurrent_streams"`
+	SpeedLimit           int                      `json:"speed_limit"`
+	ResetDay             int                      `json:"traffic_reset_day"`
+	NextResetAt          string                   `json:"next_reset_at,omitempty"`
+	ActiveSiteID         int64                    `json:"active_site_id,omitempty"`
+	ActiveSiteName       string                   `json:"active_site_name,omitempty"`
+	Sites                []ShareUserSite          `json:"sites"`
+	Sessions             []shareStoredSession     `json:"sessions,omitempty"`
+	DanmakuSourceIDs     []int64                  `json:"danmaku_source_ids"`
+	DanmakuSources       []shareSelfDanmakuSource `json:"danmaku_sources,omitempty"`
+	CreatedAt            string                   `json:"created_at"`
+	UpdatedAt            string                   `json:"updated_at"`
+	LastWatchedAt        string                   `json:"last_watched_at,omitempty"`
 }
 
 type ShareUserSiteInput struct {
@@ -66,20 +66,20 @@ type ShareUserSiteInput struct {
 }
 
 type ShareUserInput struct {
-	Username     string               `json:"username"`
-	Password     string               `json:"password"` // #nosec G117 -- request-only credential DTO.
-	RoutePrefix  string               `json:"route_prefix"`
-	Note         string               `json:"note"`
-	Enabled      *bool                `json:"enabled"`
-	AllSites     *bool                `json:"all_sites,omitempty"`
-	ExpiresAt    string               `json:"expires_at"`
-	TrafficQuota         int64                `json:"traffic_quota"`
-	MaxDevices           int                  `json:"max_devices"`
-	MaxConcurrentStreams int                  `json:"max_concurrent_streams"`
-	SpeedLimit           int                  `json:"speed_limit"`
-	ResetDay         int                  `json:"traffic_reset_day"`
-	Sites            []ShareUserSiteInput `json:"sites"`
-	DanmakuSourceIDs *[]int64             `json:"danmaku_source_ids"`
+	Username             string               `json:"username"`
+	Password             string               `json:"password"` // #nosec G117 -- request-only credential DTO.
+	RoutePrefix          *string              `json:"route_prefix"`
+	Note                 *string              `json:"note"`
+	Enabled              *bool                `json:"enabled"`
+	AllSites             *bool                `json:"all_sites,omitempty"`
+	ExpiresAt            *string              `json:"expires_at"`
+	TrafficQuota         *int64               `json:"traffic_quota"`
+	MaxDevices           *int                 `json:"max_devices"`
+	MaxConcurrentStreams *int                 `json:"max_concurrent_streams"`
+	SpeedLimit           *int                 `json:"speed_limit"`
+	ResetDay             *int                 `json:"traffic_reset_day"`
+	Sites                []ShareUserSiteInput `json:"sites"`
+	DanmakuSourceIDs     *[]int64             `json:"danmaku_source_ids"`
 }
 
 type storedShareUser struct {
@@ -167,9 +167,75 @@ func validShareUsername(value string) bool {
 }
 
 func (a *App) normalizeShareUserInput(input ShareUserInput, excludeID int64, creating bool) (ShareUserInput, error) {
+	// Optional fields are pointers: a missing field means "keep the current
+	// value" on update and "zero value" on create. Fill them in here so the
+	// validation and save paths below always see concrete values. An
+	// explicitly provided empty/zero value still clears the field.
+	if !creating && excludeID > 0 {
+		current, err := a.db.getShareUser(excludeID)
+		if err != nil {
+			return input, err
+		}
+		if input.RoutePrefix == nil {
+			input.RoutePrefix = &current.RoutePrefix
+		}
+		if input.Note == nil {
+			input.Note = &current.Note
+		}
+		if input.ExpiresAt == nil {
+			input.ExpiresAt = &current.ExpiresAt
+		}
+		if input.TrafficQuota == nil {
+			input.TrafficQuota = &current.TrafficQuota
+		}
+		if input.MaxDevices == nil {
+			input.MaxDevices = &current.MaxDevices
+		}
+		if input.MaxConcurrentStreams == nil {
+			input.MaxConcurrentStreams = &current.MaxConcurrentStreams
+		}
+		if input.SpeedLimit == nil {
+			input.SpeedLimit = &current.SpeedLimit
+		}
+		if input.ResetDay == nil {
+			input.ResetDay = &current.ResetDay
+		}
+		if input.Sites == nil {
+			sites := make([]ShareUserSiteInput, 0, len(current.Sites))
+			for _, s := range current.Sites {
+				sites = append(sites, ShareUserSiteInput{SiteID: s.SiteID, SiteAccountID: s.SiteAccountID})
+			}
+			input.Sites = sites
+		}
+	} else {
+		if input.RoutePrefix == nil {
+			input.RoutePrefix = new(string)
+		}
+		if input.Note == nil {
+			input.Note = new(string)
+		}
+		if input.ExpiresAt == nil {
+			input.ExpiresAt = new(string)
+		}
+		if input.TrafficQuota == nil {
+			input.TrafficQuota = new(int64)
+		}
+		if input.MaxDevices == nil {
+			input.MaxDevices = new(int)
+		}
+		if input.MaxConcurrentStreams == nil {
+			input.MaxConcurrentStreams = new(int)
+		}
+		if input.SpeedLimit == nil {
+			input.SpeedLimit = new(int)
+		}
+		if input.ResetDay == nil {
+			input.ResetDay = new(int)
+		}
+	}
 	input.Username = strings.TrimSpace(input.Username)
-	input.Note = strings.TrimSpace(input.Note)
-	input.ExpiresAt = strings.TrimSpace(input.ExpiresAt)
+	*input.Note = strings.TrimSpace(*input.Note)
+	*input.ExpiresAt = strings.TrimSpace(*input.ExpiresAt)
 	if !validShareUsername(input.Username) {
 		return input, errors.New("用户名需要 1–64 个字符，且不能包含空格")
 	}
@@ -177,8 +243,8 @@ func (a *App) normalizeShareUserInput(input ShareUserInput, excludeID int64, cre
 	if err := a.db.db.QueryRow(`SELECT COUNT(*) FROM users WHERE username=? COLLATE NOCASE`, input.Username).Scan(&adminNamed); err == nil && adminNamed > 0 {
 		return input, errors.New("不能和管理员用户名相同")
 	}
-	if strings.TrimSpace(input.RoutePrefix) != "" {
-		normalized, err := normalizePathPrefix(input.RoutePrefix)
+	if strings.TrimSpace(*input.RoutePrefix) != "" {
+		normalized, err := normalizePathPrefix(*input.RoutePrefix)
 		if err != nil {
 			if strings.Contains(err.Error(), "reserved") {
 				return input, errors.New("专属后缀不能使用系统保留路径")
@@ -188,22 +254,22 @@ func (a *App) normalizeShareUserInput(input ShareUserInput, excludeID int64, cre
 		if normalized == "/app" || normalized == "/legacy" {
 			return input, errors.New("专属后缀不能使用系统保留路径")
 		}
-		input.RoutePrefix = normalized
+		*input.RoutePrefix = normalized
 		var siteConflict int
-		if err := a.db.db.QueryRow(`SELECT COUNT(*) FROM sites WHERE path_prefix=?`, input.RoutePrefix).Scan(&siteConflict); err == nil && siteConflict > 0 {
+		if err := a.db.db.QueryRow(`SELECT COUNT(*) FROM sites WHERE path_prefix=?`, *input.RoutePrefix).Scan(&siteConflict); err == nil && siteConflict > 0 {
 			return input, errors.New("专属后缀与已有站点路径冲突")
 		}
 		if a.pm != nil {
-			if _, exists := a.pm.PathPrefixSiteID(input.RoutePrefix); exists {
+			if _, exists := a.pm.PathPrefixSiteID(*input.RoutePrefix); exists {
 				return input, errors.New("专属后缀与已有站点路径冲突")
 			}
 		}
 		var userConflict int
-		if err := a.db.db.QueryRow(`SELECT COUNT(*) FROM share_users WHERE route_prefix=? AND id<>?`, input.RoutePrefix, excludeID).Scan(&userConflict); err == nil && userConflict > 0 {
+		if err := a.db.db.QueryRow(`SELECT COUNT(*) FROM share_users WHERE route_prefix=? AND id<>?`, *input.RoutePrefix, excludeID).Scan(&userConflict); err == nil && userConflict > 0 {
 			return input, errors.New("专属后缀已被其他分享账号使用")
 		}
 	} else {
-		input.RoutePrefix = ""
+		*input.RoutePrefix = ""
 	}
 	if input.Password != "" && (len([]rune(input.Password)) < 4 || len(input.Password) > 72) {
 		return input, errors.New("密码需要 4–72 个字符")
@@ -215,30 +281,30 @@ func (a *App) normalizeShareUserInput(input ShareUserInput, excludeID int64, cre
 		}
 		input.Password = generated
 	}
-	if len(input.Note) > 1000 {
+	if len(*input.Note) > 1000 {
 		return input, errors.New("备注过长")
 	}
-	if input.ExpiresAt != "" {
-		if len(input.ExpiresAt) > 64 {
+	if *input.ExpiresAt != "" {
+		if len(*input.ExpiresAt) > 64 {
 			return input, errors.New("到期时间过长")
 		}
-		if _, err := a.db.parseSiteAccountExpiry(input.ExpiresAt); err != nil {
+		if _, err := a.db.parseSiteAccountExpiry(*input.ExpiresAt); err != nil {
 			return input, errors.New("到期时间格式应为 YYYY-MM-DD")
 		}
 	}
-	if input.TrafficQuota < 0 {
+	if *input.TrafficQuota < 0 {
 		return input, errors.New("流量额度不能为负数")
 	}
-	if input.MaxDevices < 0 || input.MaxDevices > 100 {
+	if *input.MaxDevices < 0 || *input.MaxDevices > 100 {
 		return input, errors.New("同时在线设备数应为 0–100，0 表示不限")
 	}
-	if input.MaxConcurrentStreams < 0 || input.MaxConcurrentStreams > 100 {
+	if *input.MaxConcurrentStreams < 0 || *input.MaxConcurrentStreams > 100 {
 		return input, errors.New("最大同时播放路数应为 0–100，0 表示不限")
 	}
-	if input.SpeedLimit < 0 || input.SpeedLimit > 100000 {
+	if *input.SpeedLimit < 0 || *input.SpeedLimit > 100000 {
 		return input, errors.New("限速应为 0–100000 Mbps，0 表示不限")
 	}
-	if input.ResetDay < 0 || input.ResetDay > 28 {
+	if *input.ResetDay < 0 || *input.ResetDay > 28 {
 		return input, errors.New("流量重置日应为 1–28，0 表示不自动重置")
 	}
 	allSites := input.AllSites != nil && *input.AllSites
@@ -309,7 +375,7 @@ func (a *App) saveShareUser(id int64, input ShareUserInput) (int64, error) {
 	}
 	// A new or changed reset day starts counting from the current cycle, so
 	// saving the form never wipes usage on the spot.
-	resetPeriod, _ := shareResetPeriod(time.Now().In(a.db.shareLocation()), input.ResetDay)
+	resetPeriod, _ := shareResetPeriod(time.Now().In(a.db.shareLocation()), *input.ResetDay)
 	if id == 0 {
 		portalToken, err := newSharePortalToken()
 		if err != nil {
@@ -330,7 +396,7 @@ func (a *App) saveShareUser(id int64, input ShareUserInput) (int64, error) {
 		var maxOrder int
 		_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM share_users`).Scan(&maxOrder)
 		result, err := tx.Exec(`INSERT INTO share_users(username, password_hash, password_ciphertext, route_prefix, note, enabled, all_sites, expires_at, traffic_quota, max_devices, max_concurrent_streams, speed_limit, traffic_reset_day, traffic_reset_period, portal_token, danmaku_token, sort_order) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			input.Username, string(hash), cipher, input.RoutePrefix, input.Note, sqliteBool(enabled), sqliteBool(allSites), input.ExpiresAt, input.TrafficQuota, input.MaxDevices, input.MaxConcurrentStreams, input.SpeedLimit, input.ResetDay, resetPeriod, portalToken, danmakuToken, maxOrder+1)
+			input.Username, string(hash), cipher, *input.RoutePrefix, *input.Note, sqliteBool(enabled), sqliteBool(allSites), *input.ExpiresAt, *input.TrafficQuota, *input.MaxDevices, *input.MaxConcurrentStreams, *input.SpeedLimit, *input.ResetDay, resetPeriod, portalToken, danmakuToken, maxOrder+1)
 		if err != nil {
 			if isSQLiteUniqueConstraintError(err) {
 				if strings.Contains(err.Error(), "route_prefix") {
@@ -356,7 +422,7 @@ func (a *App) saveShareUser(id int64, input ShareUserInput) (int64, error) {
 			allSites = currentAllSites != 0
 		}
 		result, err := tx.Exec(`UPDATE share_users SET username=?, route_prefix=?, note=?, enabled=?, all_sites=?, expires_at=?, traffic_quota=?, max_devices=?, max_concurrent_streams=?, speed_limit=?, traffic_reset_period=CASE WHEN traffic_reset_day<>? THEN ? ELSE traffic_reset_period END, traffic_reset_day=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
-			input.Username, input.RoutePrefix, input.Note, sqliteBool(enabled), sqliteBool(allSites), input.ExpiresAt, input.TrafficQuota, input.MaxDevices, input.MaxConcurrentStreams, input.SpeedLimit, input.ResetDay, resetPeriod, input.ResetDay, id)
+			input.Username, *input.RoutePrefix, *input.Note, sqliteBool(enabled), sqliteBool(allSites), *input.ExpiresAt, *input.TrafficQuota, *input.MaxDevices, *input.MaxConcurrentStreams, *input.SpeedLimit, *input.ResetDay, resetPeriod, *input.ResetDay, id)
 		if err != nil {
 			if isSQLiteUniqueConstraintError(err) {
 				if strings.Contains(err.Error(), "route_prefix") {
@@ -1152,8 +1218,8 @@ func (a *App) handleShareUserByID(w http.ResponseWriter, r *http.Request) {
 					_, _, _ = shares.reconcileSiteSwitch(id, false)
 				}
 				shares.enforce(time.Now())
-				if input.MaxDevices > 0 {
-					_ = shares.enforceDeviceLimit(id, 0, "", "", input.MaxDevices)
+				if input.MaxDevices != nil && *input.MaxDevices > 0 {
+					_ = shares.enforceDeviceLimit(id, 0, "", "", *input.MaxDevices)
 				}
 			}
 			a.jsonOK(w, a.shareUserView(updated, true, a.shareTextOrigin(r)))

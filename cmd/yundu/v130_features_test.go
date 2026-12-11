@@ -412,3 +412,219 @@ func TestShareAlertMonitorExpiryAndQuota(t *testing.T) {
 		t.Fatalf("expected 1 quota_full alert, got %+v", fullAlerts)
 	}
 }
+
+// TestRedeemSmallerQuotaResetsUsed is the regression test for P0 #8:
+// redeeming a renew code whose quota is smaller than the amount already
+// used must reset the used counter (replace semantics), so the user is
+// not immediately over the new quota. The summary must say so.
+func TestRedeemSmallerQuotaResetsUsed(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "redeem-quota.db")
+	db, err := openDB(dbPath)
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	defer db.Close()
+
+	pm := NewProxyManager(db, bytes.Repeat([]byte{0x43}, 32))
+	_, loopbackCIDR, _ := net.ParseCIDR("127.0.0.1/32")
+	app := &App{db: db, dbPath: dbPath, pm: pm, loginLimiter: newLoginRateLimiter(), trustedProxies: []*net.IPNet{loopbackCIDR}}
+
+	site, err := db.CreateSiteRecord(Site{
+		Name:        "RedeemQuotaSite",
+		TargetURL:   "https://emby.example.com",
+		ListenPort:  18204,
+		IngressMode: ingressModePath,
+		PathPrefix:  "/redeemquota",
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("CreateSiteRecord: %v", err)
+	}
+
+	mkCode := func(kind string, quota int64) ShareRedeemCode {
+		body := fmt.Sprintf(`{"kind":%q,"count":1,"days":30,"traffic_quota":%d,"site_ids":[%d]}`, kind, quota, site.ID)
+		rec := httptest.NewRecorder()
+		app.handleRedeemCodes(rec, httptest.NewRequest(http.MethodPost, "/api/redeem-codes", strings.NewReader(body)))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create %s code status=%d body=%s", kind, rec.Code, rec.Body.String())
+		}
+		var codes []ShareRedeemCode
+		if err := json.Unmarshal(rec.Body.Bytes(), &codes); err != nil || len(codes) != 1 {
+			t.Fatalf("decode %s codes: %v %s", kind, err, rec.Body.String())
+		}
+		return codes[0]
+	}
+	regCode := mkCode("register", 100*1024*1024*1024)
+
+	regReq := httptest.NewRequest(http.MethodPost, "http://example.com/api/redeem/register", strings.NewReader(fmt.Sprintf(`{"code":%q,"username":"quotauser","password":"mypassword"}`, regCode.Code)))
+	regReq.Header.Set("Origin", "http://example.com")
+	regRec := httptest.NewRecorder()
+	app.handleRedeemRegister(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register status=%d body=%s", regRec.Code, regRec.Body.String())
+	}
+	var shareCookie *http.Cookie
+	for _, c := range regRec.Result().Cookies() {
+		if c.Name == shareSessionCookie {
+			shareCookie = c
+		}
+	}
+	if shareCookie == nil {
+		t.Fatalf("expected share session cookie on self-registration")
+	}
+	var userID int64
+	if err := db.db.QueryRow(`SELECT id FROM share_users WHERE username=?`, "quotauser").Scan(&userID); err != nil {
+		t.Fatalf("find user: %v", err)
+	}
+	redeem := func(code string) (int, string) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com/api/me/redeem", strings.NewReader(fmt.Sprintf(`{"code":%q}`, code)))
+		req.Header.Set("Origin", "http://example.com")
+		req.AddCookie(shareCookie)
+		rec := httptest.NewRecorder()
+		app.handleShareSelf(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	readUsage := func() (quota, used int64) {
+		_ = db.db.QueryRow(`SELECT traffic_quota, traffic_used FROM share_users WHERE id=?`, userID).Scan(&quota, &used)
+		return quota, used
+	}
+
+	// Used 80GB of a 100GB quota; redeem a 50GB code -> used must reset to 0.
+	if _, err := db.db.Exec(`UPDATE share_users SET traffic_used=? WHERE id=?`, 80*1024*1024*1024, userID); err != nil {
+		t.Fatalf("set used: %v", err)
+	}
+	smallCode := mkCode("renew", 50*1024*1024*1024)
+	if code, body := redeem(smallCode.Code); code != http.StatusOK {
+		t.Fatalf("redeem smaller quota status=%d body=%s", code, body)
+	} else {
+		var resp struct {
+			TrafficQuota  int64  `json:"traffic_quota"`
+			RedeemSummary string `json:"redeem_summary"`
+		}
+		_ = json.Unmarshal([]byte(body), &resp)
+		if resp.TrafficQuota != 50*1024*1024*1024 {
+			t.Fatalf("quota after redeem = %d, want 50GB", resp.TrafficQuota)
+		}
+		if !strings.Contains(resp.RedeemSummary, "已用量已清零") {
+			t.Fatalf("summary = %q, want it to say the used amount was reset", resp.RedeemSummary)
+		}
+	}
+	if quota, used := readUsage(); quota != 50*1024*1024*1024 || used != 0 {
+		t.Fatalf("after smaller-quota redeem: quota=%d used=%d, want quota=50GB used=0", quota, used)
+	}
+
+	// Used 10GB; redeem a 200GB code -> used must stay 10GB (no reset needed).
+	if _, err := db.db.Exec(`UPDATE share_users SET traffic_used=? WHERE id=?`, 10*1024*1024*1024, userID); err != nil {
+		t.Fatalf("set used: %v", err)
+	}
+	bigCode := mkCode("renew", 200*1024*1024*1024)
+	if code, body := redeem(bigCode.Code); code != http.StatusOK {
+		t.Fatalf("redeem bigger quota status=%d body=%s", code, body)
+	} else {
+		var resp struct {
+			RedeemSummary string `json:"redeem_summary"`
+		}
+		_ = json.Unmarshal([]byte(body), &resp)
+		if strings.Contains(resp.RedeemSummary, "已用量已清零") {
+			t.Fatalf("summary = %q, must not claim a reset when used was kept", resp.RedeemSummary)
+		}
+	}
+	if quota, used := readUsage(); quota != 200*1024*1024*1024 || used != 10*1024*1024*1024 {
+		t.Fatalf("after bigger-quota redeem: quota=%d used=%d, want quota=200GB used=10GB", quota, used)
+	}
+}
+
+// TestRedeemRegisterWithoutSitesDefaultsToEMOS is the regression test for
+// nep.29 add-on B: a register code with no sites bound defaults the new
+// account to EMOS (site 1) instead of failing. A code whose sites were all
+// deleted still errors — the default only applies when the code carried no
+// sites at all.
+func TestRedeemRegisterWithoutSitesDefaultsToEMOS(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "redeem-emos.db")
+	db, err := openDB(dbPath)
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	defer db.Close()
+
+	pm := NewProxyManager(db, bytes.Repeat([]byte{0x43}, 32))
+	_, loopbackCIDR, _ := net.ParseCIDR("127.0.0.1/32")
+	app := &App{db: db, dbPath: dbPath, pm: pm, loginLimiter: newLoginRateLimiter(), trustedProxies: []*net.IPNet{loopbackCIDR}}
+
+	// The first site in a fresh DB is id 1 (EMOS in production).
+	emos, err := db.CreateSiteRecord(Site{
+		Name:        "EMOS",
+		TargetURL:   "https://emby.example.com",
+		ListenPort:  18204,
+		IngressMode: ingressModePath,
+		PathPrefix:  "/emos",
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("CreateSiteRecord EMOS: %v", err)
+	}
+	if emos.ID != 1 {
+		t.Fatalf("EMOS site id = %d, want 1", emos.ID)
+	}
+
+	// 1. Admin creates a register code with NO site_ids.
+	regCreateRec := httptest.NewRecorder()
+	app.handleRedeemCodes(regCreateRec, httptest.NewRequest(http.MethodPost, "/api/redeem-codes", strings.NewReader(`{"kind":"register","count":1,"days":30}`)))
+	if regCreateRec.Code != http.StatusCreated {
+		t.Fatalf("create register code status=%d body=%s", regCreateRec.Code, regCreateRec.Body.String())
+	}
+	var regCodes []ShareRedeemCode
+	if err := json.Unmarshal(regCreateRec.Body.Bytes(), &regCodes); err != nil || len(regCodes) != 1 {
+		t.Fatalf("decode register codes: %v %s", err, regCreateRec.Body.String())
+	}
+
+	// 2. Public self-registration with the site-less code succeeds and the
+	// new account is bound to EMOS (site 1).
+	regReq := httptest.NewRequest(http.MethodPost, "http://example.com/api/redeem/register", strings.NewReader(fmt.Sprintf(`{"code":%q,"username":"emosfan","password":"mypassword"}`, regCodes[0].Code)))
+	regReq.Header.Set("Origin", "http://example.com")
+	regRec := httptest.NewRecorder()
+	app.handleRedeemRegister(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register status=%d body=%s", regRec.Code, regRec.Body.String())
+	}
+	user, err := app.db.getShareUserWhere("username=?", "emosfan")
+	if err != nil {
+		t.Fatalf("getShareUserWhere: %v", err)
+	}
+	if len(user.Sites) != 1 || user.Sites[0].SiteID != emos.ID {
+		t.Fatalf("new account sites = %+v, want only EMOS (site %d)", user.Sites, emos.ID)
+	}
+
+	// 3. A register code whose sites were all deleted still errors.
+	other, err := db.CreateSiteRecord(Site{
+		Name:        "GoneSite",
+		TargetURL:   "https://gone.example.com",
+		ListenPort:  18205,
+		IngressMode: ingressModePath,
+		PathPrefix:  "/gone",
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("CreateSiteRecord GoneSite: %v", err)
+	}
+	delBody := fmt.Sprintf(`{"kind":"register","count":1,"days":30,"site_ids":[%d]}`, other.ID)
+	delCreateRec := httptest.NewRecorder()
+	app.handleRedeemCodes(delCreateRec, httptest.NewRequest(http.MethodPost, "/api/redeem-codes", strings.NewReader(delBody)))
+	if delCreateRec.Code != http.StatusCreated {
+		t.Fatalf("create deleted-site register code status=%d body=%s", delCreateRec.Code, delCreateRec.Body.String())
+	}
+	var delCodes []ShareRedeemCode
+	if err := json.Unmarshal(delCreateRec.Body.Bytes(), &delCodes); err != nil || len(delCodes) != 1 {
+		t.Fatalf("decode deleted-site register codes: %v %s", err, delCreateRec.Body.String())
+	}
+	if _, err := db.db.Exec(`DELETE FROM sites WHERE id=?`, other.ID); err != nil {
+		t.Fatalf("delete site: %v", err)
+	}
+	delReq := httptest.NewRequest(http.MethodPost, "http://example.com/api/redeem/register", strings.NewReader(fmt.Sprintf(`{"code":%q,"username":"nosite","password":"mypassword"}`, delCodes[0].Code)))
+	delReq.Header.Set("Origin", "http://example.com")
+	delRec := httptest.NewRecorder()
+	app.handleRedeemRegister(delRec, delReq)
+	if delRec.Code != http.StatusBadRequest || !strings.Contains(delRec.Body.String(), "该兑换码绑定的站点已不存在") {
+		t.Fatalf("register with all sites deleted = %d %s, want 400 站点已不存在", delRec.Code, delRec.Body.String())
+	}
+}

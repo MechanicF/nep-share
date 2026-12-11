@@ -33,7 +33,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
 )
 
 const (
@@ -306,26 +305,26 @@ func (a *shareSessionActivity) isConsumingConcurrencySlot(now time.Time) bool {
 }
 
 type shareSessionEntry struct {
-	loginGeneration  uint64
-	userID        int64
-	siteID        int64
-	siteAccountID int64
-	egressNodeID  int64
-	clientToken   string
-	upstreamToken string
-	clientUID     string
-	upstreamUID   string
-	deviceID      string
-	deviceName    string
-	clientName    string
-	clientIP         string
-	ispGroup         string
-	lastHandoffAt    time.Time
+	loginGeneration      uint64
+	userID               int64
+	siteID               int64
+	siteAccountID        int64
+	egressNodeID         int64
+	clientToken          string
+	upstreamToken        string
+	clientUID            string
+	upstreamUID          string
+	deviceID             string
+	deviceName           string
+	clientName           string
+	clientIP             string
+	ispGroup             string
+	lastHandoffAt        time.Time
 	balanceOrderRevision int64
 	edgeOrderRecovery    int
 	edgeOrderAttempt     edgeOrderAttempt
 	edgeOrderRetryAt     time.Time
-	lastSiteSwitchAt time.Time
+	lastSiteSwitchAt     time.Time
 }
 
 type shareUserState struct {
@@ -367,17 +366,17 @@ type shareUserRuntime struct {
 	sessionStoreMu  sync.Mutex
 	loginGeneration uint64 // guarded by mu
 
-	mu         sync.RWMutex
-	users      map[int64]*shareUserState
-	byName     map[string]int64
-	byRoute    map[string]int64 // normalized route prefix (e.g. "/ws") -> user ID
-	sessions   map[string]shareSessionEntry
-	revoked    map[string]int64 // token hash -> site ID
-	lastSeen      map[string]time.Time
-	dirtyClientIP map[string]string
-	activity      map[string]*shareSessionActivity
-	playbackTitleSlots chan struct{}
-	drainTimer    *time.Timer
+	mu                  sync.RWMutex
+	users               map[int64]*shareUserState
+	byName              map[string]int64
+	byRoute             map[string]int64 // normalized route prefix (e.g. "/ws") -> user ID
+	sessions            map[string]shareSessionEntry
+	revoked             map[string]int64 // token hash -> site ID
+	lastSeen            map[string]time.Time
+	dirtyClientIP       map[string]string
+	activity            map[string]*shareSessionActivity
+	playbackTitleSlots  chan struct{}
+	drainTimer          *time.Timer
 	failures            map[string]*shareLoginFailure
 	revoking            map[int64]bool
 	inflightLoginTokens map[string]int
@@ -395,16 +394,16 @@ type shareUserRuntime struct {
 
 func newShareUserRuntime(db *DB, pm *ProxyManager) *shareUserRuntime {
 	rt := &shareUserRuntime{
-		db:       db,
-		pm:       pm,
-		users:    make(map[int64]*shareUserState),
-		byName:   make(map[string]int64),
-		byRoute:  make(map[string]int64),
-		sessions: make(map[string]shareSessionEntry),
-		revoked:       make(map[string]int64),
-		lastSeen:      make(map[string]time.Time),
-		dirtyClientIP: make(map[string]string),
-		activity:      make(map[string]*shareSessionActivity),
+		db:                  db,
+		pm:                  pm,
+		users:               make(map[int64]*shareUserState),
+		byName:              make(map[string]int64),
+		byRoute:             make(map[string]int64),
+		sessions:            make(map[string]shareSessionEntry),
+		revoked:             make(map[string]int64),
+		lastSeen:            make(map[string]time.Time),
+		dirtyClientIP:       make(map[string]string),
+		activity:            make(map[string]*shareSessionActivity),
 		playbackTitleSlots:  make(chan struct{}, playbackTitleLookupSlots),
 		failures:            make(map[string]*shareLoginFailure),
 		revoking:            make(map[int64]bool),
@@ -454,14 +453,14 @@ func (rt *shareUserRuntime) reload() error {
 	rt.sessionStoreMu.Lock()
 	defer rt.sessionStoreMu.Unlock()
 	type row struct {
-		id                                       int64
-		username, hash, routePrefix, expires     string
-		enabled                                  bool
-		quota, used                              int64
-		lastWatchedMS                            int64
+		id                                         int64
+		username, hash, routePrefix, expires       string
+		enabled                                    bool
+		quota, used                                int64
+		lastWatchedMS                              int64
 		maxDevices, maxConcurrentStreams, resetDay int
-		speedLimit                               int
-		resetPeriod                              string
+		speedLimit                                 int
+		resetPeriod                                string
 	}
 	rows, err := rt.db.db.Query(`SELECT id, username, password_hash, route_prefix, enabled, expires_at, traffic_quota, traffic_used, max_devices, max_concurrent_streams, traffic_reset_day, traffic_reset_period, speed_limit, last_watched_at_ms FROM share_users`)
 	if err != nil {
@@ -1615,21 +1614,21 @@ type shareUpstreamCandidate struct {
 }
 
 type shareLoginPending struct {
-	rt              *shareUserRuntime
-	user            *shareUserState
-	siteID          int64
-	siteName        string
-	deviceID        string
-	device          string
-	client          string
-	clientIP        string
-	clientHeaders   shareHandoffClientHeaders
-	egressNodeID    int64
+	rt                   *shareUserRuntime
+	user                 *shareUserState
+	siteID               int64
+	siteName             string
+	deviceID             string
+	device               string
+	client               string
+	clientIP             string
+	clientHeaders        shareHandoffClientHeaders
+	egressNodeID         int64
 	balanceOrderRevision int64
-	virtualServerID string
-	parsed          *shareLoginBody
-	candidates      []shareUpstreamCandidate
-	candidateIdx    int
+	virtualServerID      string
+	parsed               *shareLoginBody
+	candidates           []shareUpstreamCandidate
+	candidateIdx         int
 }
 
 func (p *shareLoginPending) currentAccountID() int64 {
@@ -2438,20 +2437,20 @@ func (rt *shareUserRuntime) registerSession(pending *shareLoginPending, token st
 	delete(rt.dirtyClientIP, hash)
 	rt.loginGeneration++
 	rt.sessions[hash] = shareSessionEntry{
-		loginGeneration: rt.loginGeneration,
-		userID:        pending.user.id,
-		siteID:        pending.siteID,
-		siteAccountID: accountID,
-		egressNodeID:  pending.egressNodeID,
-		clientToken:   token,
-		upstreamToken: token,
-		clientUID:     upstreamUID,
-		upstreamUID:   upstreamUID,
-		deviceID:      pending.deviceID,
-		deviceName:    pending.device,
-		clientName:    pending.client,
-		clientIP:      pending.clientIP,
-		ispGroup:      ispGroup,
+		loginGeneration:      rt.loginGeneration,
+		userID:               pending.user.id,
+		siteID:               pending.siteID,
+		siteAccountID:        accountID,
+		egressNodeID:         pending.egressNodeID,
+		clientToken:          token,
+		upstreamToken:        token,
+		clientUID:            upstreamUID,
+		upstreamUID:          upstreamUID,
+		deviceID:             pending.deviceID,
+		deviceName:           pending.device,
+		clientName:           pending.client,
+		clientIP:             pending.clientIP,
+		ispGroup:             ispGroup,
 		balanceOrderRevision: pending.balanceOrderRevision,
 	}
 	rt.lastSeen[hash] = time.Now()
@@ -2683,40 +2682,40 @@ type shareStoredSession struct {
 	egressNodeID       int64
 	lastSeen           time.Time
 	nodeNameStale      bool
-	SiteID       int64  `json:"site_id"`
-	SiteName     string `json:"site_name"`
-	DeviceID     string `json:"-"`
-	DeviceName   string `json:"device_name"`
-	Client       string `json:"client"`
-	ClientIP     string `json:"client_ip"`
-	ClientRegion string `json:"client_region,omitempty"`
-	NodeName     string `json:"node_name,omitempty"`
-	CreatedAt    string `json:"created_at"`
-	LastSeenAt   string `json:"last_seen_at"`
+	SiteID             int64  `json:"site_id"`
+	SiteName           string `json:"site_name"`
+	DeviceID           string `json:"-"`
+	DeviceName         string `json:"device_name"`
+	Client             string `json:"client"`
+	ClientIP           string `json:"client_ip"`
+	ClientRegion       string `json:"client_region,omitempty"`
+	NodeName           string `json:"node_name,omitempty"`
+	CreatedAt          string `json:"created_at"`
+	LastSeenAt         string `json:"last_seen_at"`
 	Draining           bool   `json:"draining,omitempty"`
 	Playing            bool   `json:"playing,omitempty"`
 	CurrentBytesPerSec int64  `json:"current_bytes_per_sec,omitempty"`
 }
 
 type liveShareSessionView struct {
-	ShareUserID  int64  `json:"share_user_id"`
-	Username     string `json:"username"`
-	SessionID    string `json:"session_id"`
-	SiteID       int64  `json:"site_id"`
-	SiteName     string `json:"site_name"`
-	DeviceName   string `json:"device_name"`
-	Client       string `json:"client"`
-	ClientIP     string `json:"client_ip"`
-	ClientRegion string `json:"client_region,omitempty"`
-	NodeName     string `json:"node_name,omitempty"`
-	Playing      bool   `json:"playing"`
-	NowPlayingTitle string `json:"now_playing_title,omitempty"`
+	ShareUserID               int64  `json:"share_user_id"`
+	Username                  string `json:"username"`
+	SessionID                 string `json:"session_id"`
+	SiteID                    int64  `json:"site_id"`
+	SiteName                  string `json:"site_name"`
+	DeviceName                string `json:"device_name"`
+	Client                    string `json:"client"`
+	ClientIP                  string `json:"client_ip"`
+	ClientRegion              string `json:"client_region,omitempty"`
+	NodeName                  string `json:"node_name,omitempty"`
+	Playing                   bool   `json:"playing"`
+	NowPlayingTitle           string `json:"now_playing_title,omitempty"`
 	NowPlayingPositionSeconds *int64 `json:"now_playing_position_seconds,omitempty"`
 	NowPlayingDurationSeconds int64  `json:"now_playing_duration_seconds,omitempty"`
 	NowPlayingPaused          *bool  `json:"now_playing_paused,omitempty"`
 	CurrentBytesPerSec        int64  `json:"current_bytes_per_sec,omitempty"`
-	Draining     bool   `json:"draining,omitempty"`
-	LastSeenAt   string `json:"last_seen_at"`
+	Draining                  bool   `json:"draining,omitempty"`
+	LastSeenAt                string `json:"last_seen_at"`
 	// PlayingSince is the start of the current watching episode
 	// (memory only, same "2006-01-02 15:04:05" UTC rendering as
 	// LastPlaybackAt). The dashboard shows elapsed wall time from here

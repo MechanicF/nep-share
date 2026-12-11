@@ -307,6 +307,14 @@ func (a *App) handleRedeemCodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if kind == redeemCodeKindRegister && len(siteIDs) == 0 {
+			// Register codes default to EMOS (site 1) when no sites are
+			// selected: a new card account always starts with a server.
+			var emosEnabled int
+			if err := a.db.db.QueryRow(`SELECT COUNT(*) FROM sites WHERE id=1 AND enabled=1`).Scan(&emosEnabled); err == nil && emosEnabled > 0 {
+				siteIDs = []int64{1}
+			}
+		}
+		if kind == redeemCodeKindRegister && len(siteIDs) == 0 {
 			a.jsonErr(w, http.StatusBadRequest, "开号兑换码至少需要选择一个站点")
 			return
 		}
@@ -535,10 +543,20 @@ func (a *App) handleShareSelfRedeem(w http.ResponseWriter, r *http.Request, user
 			nextResetDay = c.ResetDay
 			nextResetPeriod, _ = shareResetPeriod(now.In(loc), nextResetDay)
 		}
-		if curQuota > 0 && curUsed >= curQuota {
+		// Replace semantics: a new quota replaces the old one. Reset the
+		// used counter when the user would otherwise be over the new quota
+		// (new quota smaller than the amount already used), or when they
+		// were already over the old quota — otherwise the redeem would
+		// leave them immediately over quota.
+		resetUsed := false
+		if (curQuota > 0 && curUsed >= curQuota) || nextQuota < nextUsed {
 			nextUsed = 0
+			resetUsed = true
 		}
 		summaryParts = append(summaryParts, fmt.Sprintf("流量额度更新为 %s", formatBytesForAlert(nextQuota)))
+		if resetUsed {
+			summaryParts = append(summaryParts, "已用量已清零")
+		}
 	}
 	nextMaxDev := curMaxDev
 	if c.MaxDevices > 0 {
@@ -712,9 +730,19 @@ func (a *App) handleRedeemRegister(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(validSites) == 0 {
-		_ = tx.Rollback()
-		a.jsonErr(w, http.StatusBadRequest, "该兑换码绑定的站点已不存在，请联系管理员")
-		return
+		if len(codeSites) == 0 {
+			// A register code with no sites bound defaults to EMOS (site 1):
+			// a new card account always starts with at least one server.
+			var emosEnabled int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM sites WHERE id=1 AND enabled=1`).Scan(&emosEnabled); err == nil && emosEnabled > 0 {
+				validSites = []int64{1}
+			}
+		}
+		if len(validSites) == 0 {
+			_ = tx.Rollback()
+			a.jsonErr(w, http.StatusBadRequest, "该兑换码绑定的站点已不存在，请联系管理员")
+			return
+		}
 	}
 
 	routePrefix, err := a.generateUniqueShareRoutePrefix(tx)

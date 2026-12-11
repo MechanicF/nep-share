@@ -98,7 +98,7 @@ func startShareTestSite(t *testing.T, app *App, upstream string) (*Site, string)
 
 func createShareUserForTest(t *testing.T, app *App, siteID int64, quota int64) int64 {
 	t.Helper()
-	input, err := app.normalizeShareUserInput(ShareUserInput{Username: "Friend", Password: "friend-pass", TrafficQuota: quota, Sites: []ShareUserSiteInput{{SiteID: siteID}}}, 0, true)
+	input, err := app.normalizeShareUserInput(ShareUserInput{Username: "Friend", Password: "friend-pass", TrafficQuota: int64Ptr(quota), Sites: []ShareUserSiteInput{{SiteID: siteID}}}, 0, true)
 	if err != nil {
 		t.Fatalf("normalizeShareUserInput: %v", err)
 	}
@@ -116,7 +116,7 @@ func createShareUserForTest(t *testing.T, app *App, siteID int64, quota int64) i
 // identify the route owner), so tests that need a session must use it.
 func createShareUserWithRouteForTest(t *testing.T, app *App, siteID int64, quota int64, route string) int64 {
 	t.Helper()
-	input, err := app.normalizeShareUserInput(ShareUserInput{Username: "Friend", Password: "friend-pass", RoutePrefix: route, TrafficQuota: quota, Sites: []ShareUserSiteInput{{SiteID: siteID}}}, 0, true)
+	input, err := app.normalizeShareUserInput(ShareUserInput{Username: "Friend", Password: "friend-pass", RoutePrefix: strPtr(route), TrafficQuota: int64Ptr(quota), Sites: []ShareUserSiteInput{{SiteID: siteID}}}, 0, true)
 	if err != nil {
 		t.Fatalf("normalizeShareUserInput: %v", err)
 	}

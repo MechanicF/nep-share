@@ -38,6 +38,14 @@ const selectedGroups = ref<string[]>([])
 const saving = ref(false)
 const formError = ref('')
 
+// Only groups the node already has a rule in. A schedule patch must not
+// silently add the node to a new group; membership is managed via the
+// group's node list (or at node creation, which defaults to all groups).
+const availableGroups = computed(() => {
+  if (!props.node) return []
+  return props.allGroups.filter(g => g.nodes.some(n => n.node_id === props.node?.node_id))
+})
+
 watch(
   () => [props.open, props.groupKey, props.node?.node_id] as const,
   ([isOpen]) => {
@@ -47,7 +55,8 @@ watch(
     mode.value = rawMode === 'avoid' || rawMode === 'only' ? rawMode : 'always'
     startTime.value = props.node.schedule_start || '19:30'
     endTime.value = props.node.schedule_end || '00:30'
-    selectedGroups.value = props.groupKey ? [props.groupKey] : []
+    selectedGroups.value =
+      props.groupKey && availableGroups.value.some(g => g.group === props.groupKey) ? [props.groupKey] : []
   },
   { immediate: true },
 )
@@ -195,8 +204,8 @@ async function save() {
 
       <div class="section-block">
         <div class="block-label">同步应用到该节点的线路分组</div>
-        <div class="group-checks">
-          <label v-for="g in allGroups" :key="g.group" class="group-check" :class="{ checked: selectedGroups.includes(g.group) }">
+        <div v-if="availableGroups.length" class="group-checks">
+          <label v-for="g in availableGroups" :key="g.group" class="group-check" :class="{ checked: selectedGroups.includes(g.group) }">
             <input
               type="checkbox"
               :checked="selectedGroups.includes(g.group)"
@@ -205,6 +214,7 @@ async function save() {
             <span>{{ g.label }}</span>
           </label>
         </div>
+        <p v-else class="faint tip">该节点尚未加入任何线路分组，请先在分组的节点列表里加入它，再设置时段。</p>
         <p class="faint tip">正在观看的会话不会被中途掐断，新起播、切集或拖动时自动按新时段切流；如整组均休眠会自动回落主机兜底。</p>
       </div>
 

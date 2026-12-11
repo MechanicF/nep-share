@@ -136,7 +136,7 @@ func TestSeamlessSiteSwitchMapsTokenUserIDAndVirtualServerID(t *testing.T) {
 	input, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "alice",
 		Password:    "pass1234",
-		RoutePrefix: "alice",
+		RoutePrefix: strPtr("alice"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteA.ID}, {SiteID: siteB.ID}},
 	}, 0, true)
 	if err != nil {
@@ -343,7 +343,7 @@ func TestShareMaxConcurrentStreamsLimit(t *testing.T) {
 	if _, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:             "badlimit",
 		Password:             "pass1234",
-		MaxConcurrentStreams: 101,
+		MaxConcurrentStreams: intPtr(101),
 		Sites:                []ShareUserSiteInput{{SiteID: site.ID}},
 	}, 0, true); err == nil {
 		t.Fatal("expected max_concurrent_streams=101 to fail validation")
@@ -353,9 +353,9 @@ func TestShareMaxConcurrentStreamsLimit(t *testing.T) {
 	input, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:             "family",
 		Password:             "pass1234",
-		RoutePrefix:          "family",
-		MaxDevices:           5,
-		MaxConcurrentStreams: 1,
+		RoutePrefix:          strPtr("family"),
+		MaxDevices:           intPtr(5),
+		MaxConcurrentStreams: intPtr(1),
 		Sites:                []ShareUserSiteInput{{SiteID: site.ID}},
 	}, 0, true)
 	if err != nil {
@@ -571,7 +571,7 @@ func TestSeamlessSiteSwitchPassthroughForwardsClientUserAgent(t *testing.T) {
 	input, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "bob",
 		Password:    "pass1234",
-		RoutePrefix: "bob",
+		RoutePrefix: strPtr("bob"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteA.ID}, {SiteID: siteB.ID}},
 	}, 0, true)
 	if err != nil {
@@ -703,7 +703,7 @@ func TestSeamlessSiteSwitchSanitizesStaleParentAndItem500s(t *testing.T) {
 	input, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "capy",
 		Password:    "pass1234",
-		RoutePrefix: "capy",
+		RoutePrefix: strPtr("capy"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteA.ID}, {SiteID: siteB.ID}},
 	}, 0, true)
 	if err != nil {

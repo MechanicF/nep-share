@@ -181,7 +181,8 @@ func TestEdgeFullSingleIPFullChainLifecycle(t *testing.T) {
 
 	// Track every upstream hit by path and which edge marker header was injected
 	// by the edge agent's custom upstream transport. Any request without X-Test-Edge
-	// came directly from master (which MUST be 0 in edge_full mode!).
+	// came directly from master. In edge_full mode that is normally 0 — except
+	// for the temporary master fallback (P0 #5) when the bound node is down.
 	var mu sync.Mutex
 	var upstreamHits []struct {
 		method string
@@ -487,7 +488,9 @@ func TestEdgeFullSingleIPFullChainLifecycle(t *testing.T) {
 		t.Fatalf("expected >=5 upstream hits via edge-1, got %d", hitsBeforeOffline)
 	}
 
-	// Step 4: Fail-closed on a pinned site when Edge-1 goes offline -> MUST return 503 with 0 upstream hits!
+	// Step 4: Pinned site, Edge-1 goes offline -> temporary master fallback
+	// (P0 #5): the request is served from master (200) instead of 503, and
+	// the session stays bound to Edge-1 so it rebinds when Edge-1 recovers.
 	site.EdgePinnedNodeID = edge1ID
 	if err := db.UpdateSiteRecord(*site); err != nil {
 		t.Fatalf("UpdateSiteRecord pinned: %v", err)
@@ -509,15 +512,23 @@ func TestEdgeFullSingleIPFullChainLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("offline request: %v", err)
 	}
+	offlineBody, _ := io.ReadAll(offlineResp.Body)
 	_ = offlineResp.Body.Close()
-	if offlineResp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("offline bound edge node status=%d, want 503 (fail-closed)", offlineResp.StatusCode)
+	if offlineResp.StatusCode != http.StatusOK {
+		t.Fatalf("offline bound edge node status=%d, want 200 (temporary master fallback)", offlineResp.StatusCode)
+	}
+	if !strings.Contains(string(offlineBody), "m1") {
+		t.Fatalf("offline fallback body = %q, want upstream /Users/u1/Items response", string(offlineBody))
 	}
 	mu.Lock()
 	hitsAfterOffline := len(upstreamHits)
+	fallbackHit := upstreamHits[len(upstreamHits)-1]
 	mu.Unlock()
-	if hitsAfterOffline != hitsBeforeOffline {
-		t.Fatalf("master leaked direct request while locked edge node was offline! before=%d after=%d", hitsBeforeOffline, hitsAfterOffline)
+	if hitsAfterOffline <= hitsBeforeOffline {
+		t.Fatalf("expected the master fallback to reach upstream, before=%d after=%d", hitsBeforeOffline, hitsAfterOffline)
+	}
+	if fallbackHit.path != "/Users/u1/Items" || fallbackHit.edge != "" {
+		t.Fatalf("fallback hit = %+v, want /Users/u1/Items served directly from master (edge empty)", fallbackHit)
 	}
 
 	// Step 5: Bring Edge-1 back online, kick Alice's session -> upstream /Sessions/Logout MUST go via Edge-1!

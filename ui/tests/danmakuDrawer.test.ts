@@ -14,7 +14,6 @@ const mockDanmakuApi = vi.hoisted(() => ({
 
 const mockMeApi = vi.hoisted(() => ({
   get: vi.fn(),
-  reorderSites: vi.fn(),
   kick: vi.fn(),
   kickSession: vi.fn(),
   redeem: vi.fn(),

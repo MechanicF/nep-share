@@ -4,7 +4,6 @@ import MyAccountView from '@/views/MyAccountView.vue'
 
 const mockMeApi = vi.hoisted(() => ({
   get: vi.fn(),
-  reorderSites: vi.fn(),
   kick: vi.fn(),
   kickSession: vi.fn(),
   redeem: vi.fn(),

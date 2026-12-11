@@ -180,3 +180,48 @@ func TestWaterfallBalanceGlobalCapAcrossISPsAndValidation(t *testing.T) {
 		t.Fatalf("nat1 not found in ct group")
 	}
 }
+
+// TestPriorityStickyKeepsSessionOnSameNode is the regression test for P0 #9:
+// in the priority strategy, a watching session stays on its sticky node
+// when that node is still a candidate in the group, instead of jumping to
+// the #1 priority node on every request.
+func TestPriorityStickyKeepsSessionOnSameNode(t *testing.T) {
+	app, edges, shares := setupWaterfallBalanceTestApp(t)
+	nat1, _ := insertTestEdgeNode(t, edges, "优先NAT-1", "203.0.113.31", 19090)
+	nat2, _ := insertTestEdgeNode(t, edges, "优先NAT-2", "203.0.113.32", 19090)
+
+	// ct group: priority strategy, #1 NAT-1, #2 NAT-2, #3 Master.
+	body := fmt.Sprintf(
+		`{"group":"ct","strategy":"priority","nodes":[{"node_id":%d,"enabled":true},{"node_id":%d,"enabled":true},{"node_id":0,"enabled":true}]}`,
+		nat1, nat2,
+	)
+	rec := httptest.NewRecorder()
+	app.handleISPRoutes(rec, httptest.NewRequest(http.MethodPut, "/api/isp-routes", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/isp-routes status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// A fresh session (no stickiness) goes to the #1 priority node.
+	if d := edges.selectNodeForSessionDispatch("1.2.3.4", "session-fresh"); d.NodeID != nat1 {
+		t.Fatalf("fresh session routed to %d, want #1 priority node %d", d.NodeID, nat1)
+	}
+
+	// A session watching on NAT-2 (#2) stays on NAT-2, not #1.
+	shares.markEdgePlayback("session-sticky-2", nat2, "优先NAT-2")
+	if d := edges.selectNodeForSessionDispatch("1.2.3.4", "session-sticky-2"); d.NodeID != nat2 {
+		t.Fatalf("sticky session moved to %d, want sticky node %d", d.NodeID, nat2)
+	}
+
+	// A session sticky to a node that is NOT in this group falls through to
+	// the normal priority order (#1).
+	shares.markEdgePlayback("session-sticky-other", 999999, "ghost")
+	if d := edges.selectNodeForSessionDispatch("1.2.3.4", "session-sticky-other"); d.NodeID != nat1 {
+		t.Fatalf("session sticky to a node outside the group routed to %d, want #1 priority node %d", d.NodeID, nat1)
+	}
+
+	// A session sticky to Master stays on Master even though it is #3.
+	shares.markMasterPlayback("session-sticky-master", "主机")
+	if d := edges.selectNodeForSessionDispatch("1.2.3.4", "session-sticky-master"); d.NodeID != 0 {
+		t.Fatalf("session sticky to master routed to %d, want master (0)", d.NodeID)
+	}
+}

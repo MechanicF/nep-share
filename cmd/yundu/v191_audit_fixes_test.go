@@ -676,7 +676,7 @@ func TestV191CrossSiteSwitchOldSiteLogoutReusesIdentity(t *testing.T) {
 	uIn, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "dave191",
 		Password:    "dave-password-191",
-		RoutePrefix: "/dave191",
+		RoutePrefix: strPtr("/dave191"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteA.ID}, {SiteID: siteB.ID}},
 	}, 0, true)
 	if err != nil {
@@ -710,7 +710,7 @@ func TestV191CrossSiteSwitchOldSiteLogoutReusesIdentity(t *testing.T) {
 	// 2. Switch user's primary site to SiteB and send next request -> seamless cross-site handoff logs out SiteA!
 	uUpd, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "dave191",
-		RoutePrefix: "/dave191",
+		RoutePrefix: strPtr("/dave191"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteB.ID}, {SiteID: siteA.ID}},
 	}, userID, false)
 	if err != nil {

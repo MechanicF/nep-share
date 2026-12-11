@@ -146,7 +146,7 @@ func TestInPlayerFavoriteSiteSwitchAndEdgeFullJPCO(t *testing.T) {
 	multiInput, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "sonthy",
 		Password:    "pass1234",
-		RoutePrefix: "sonthy",
+		RoutePrefix: strPtr("sonthy"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteUHD.ID}, {SiteID: siteRFC.ID}, {SiteID: siteSNTP.ID}},
 	}, 0, true)
 	if err != nil {
@@ -158,7 +158,7 @@ func TestInPlayerFavoriteSiteSwitchAndEdgeFullJPCO(t *testing.T) {
 	singleInput, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "single",
 		Password:    "pass1234",
-		RoutePrefix: "single",
+		RoutePrefix: strPtr("single"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteUHD.ID}},
 	}, 0, true)
 	if err != nil {
@@ -361,11 +361,11 @@ func TestInPlayerFavoriteSiteSwitchAndEdgeFullJPCO(t *testing.T) {
 
 func TestShortInPlayerSiteName(t *testing.T) {
 	cases := map[string]string{
-		"UHD":               "UHD",
-		"RFC-UHD":           "RFC-UHD",
-		"鸢尾":                "鸢尾",
+		"UHD":                  "UHD",
+		"RFC-UHD":              "RFC-UHD",
+		"鸢尾":                   "鸢尾",
 		"SNTP Media Lite 公益计划": "SNTP",
-		"超长无空格中文站点名称测试":     "超长无空格中文站点名",
+		"超长无空格中文站点名称测试": "超长无空格中文站点名",
 	}
 	for in, want := range cases {
 		if got := shortInPlayerSiteName(in); got != want {
@@ -512,7 +512,7 @@ func TestSiteIconAutoFetchCustomUploadAndOuterCardSwitching(t *testing.T) {
 	input, _ := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "iconuser",
 		Password:    "pass1234",
-		RoutePrefix: "iconuser",
+		RoutePrefix: strPtr("iconuser"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteA.ID}, {SiteID: siteB.ID}},
 	}, 0, true)
 	_, _ = app.saveShareUser(0, input)

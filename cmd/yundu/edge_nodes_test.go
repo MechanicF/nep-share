@@ -1304,3 +1304,64 @@ func TestEdgeUpgradeTargetUsesBaseVersion(t *testing.T) {
 		t.Errorf("base version: upgrade_target=%q, want %q", view.UpgradeTarget, "v1.9.3")
 	}
 }
+
+// TestISP lookup failure routes by "other" (fail-open) — P0 #4.
+// A public IP the region library cannot match must be routed by the
+// "other" group and must NOT be blocked by block_non_mainland, both when
+// the lookup misses and when the library is not loaded at all.
+func TestISPLookupFailureRoutesByOther(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "lookup-fail.db"))
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	defer db.Close()
+
+	ipDir := filepath.Join(t.TempDir(), "ip2region")
+	if err := os.MkdirAll(ipDir, 0o700); err != nil {
+		t.Fatalf("mkdir ip2region: %v", err)
+	}
+	// Only 1.2.3.0/24 (telecom) is known; 9.9.9.9 is a public IP the
+	// library cannot match.
+	v4Raw := buildSyntheticXDB(t, xdbIPv4VersionNo, []testXDBSegment{
+		{start: netip.MustParseAddr("1.2.3.0"), end: netip.MustParseAddr("1.2.3.255"), region: "中国|广东省|深圳市|电信|CN"},
+	})
+	if err := os.WriteFile(filepath.Join(ipDir, "ip2region_v4.xdb"), v4Raw, 0o600); err != nil {
+		t.Fatalf("write xdb: %v", err)
+	}
+	ipMgr := newIP2RegionManager(ipDir, nil)
+	defer ipMgr.Close()
+
+	pm := NewProxyManager(db, bytes.Repeat([]byte{0x33}, 32))
+	edgeRT := newEdgeNodeRuntime(db, pm, ipMgr)
+	edgeRT.blockNonMainland = true
+	pm.SetEdgeRuntime(edgeRT)
+
+	// Unknown public IP: lookup misses -> other group, not blocked.
+	decision := edgeRT.selectNodeForIPInternal("9.9.9.9", "", false)
+	if decision.ISPGroup != ispGroupOther {
+		t.Fatalf("unknown public IP ISPGroup = %q, want other", decision.ISPGroup)
+	}
+	if decision.Blocked {
+		t.Fatalf("unknown public IP must not be blocked (fail-open), got block_reason %q", decision.BlockReason)
+	}
+	if edgeRT.ipLookupFailLogAt.Load() == 0 {
+		t.Fatal("lookup failure should have been logged (throttled)")
+	}
+
+	// Library not loaded at all: same fail-open policy.
+	edgeRTNoDB := newEdgeNodeRuntime(db, pm, nil)
+	edgeRTNoDB.blockNonMainland = true
+	decision2 := edgeRTNoDB.selectNodeForIPInternal("9.9.9.9", "", false)
+	if decision2.ISPGroup != ispGroupOther {
+		t.Fatalf("no-library public IP ISPGroup = %q, want other", decision2.ISPGroup)
+	}
+	if decision2.Blocked {
+		t.Fatalf("no-library public IP must not be blocked (fail-open), got block_reason %q", decision2.BlockReason)
+	}
+
+	// A known mainland IP still routes to its carrier group.
+	decision3 := edgeRT.selectNodeForIPInternal("1.2.3.4", "", false)
+	if decision3.ISPGroup != ispGroupCT {
+		t.Fatalf("known telecom IP ISPGroup = %q, want ct", decision3.ISPGroup)
+	}
+}

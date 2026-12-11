@@ -31,13 +31,13 @@ import (
 )
 
 const (
-	edgeNodeTLSModeAuto      = "auto"
-	edgeNodeTLSModeExternal  = "external"
-	edgeNodeTLSModeHTTP      = "http"
-	edgeNodeOfflineAfter     = 25 * time.Second
-	edgeTicketTTL            = 6 * time.Hour
-	edgeTicketPathPrefix     = "/_yundu/p/"
-	edgeEgressPath           = "/_yundu/egress"
+	edgeNodeTLSModeAuto             = "auto"
+	edgeNodeTLSModeExternal         = "external"
+	edgeNodeTLSModeHTTP             = "http"
+	edgeNodeOfflineAfter            = 25 * time.Second
+	edgeTicketTTL                   = 6 * time.Hour
+	edgeTicketPathPrefix            = "/_yundu/p/"
+	edgeEgressPath                  = "/_yundu/egress"
 	edgeEgressTicketHeader          = "X-Yundu-Egress-Ticket"
 	edgeEgressMarkerHeader          = "X-Yundu-Egress"
 	edgeAgentDynamicGuardHeader     = "X-Yundu-Dynamic-Guard"
@@ -45,16 +45,16 @@ const (
 	edgeMasterTrafficBatchAckHeader = "X-Yundu-Traffic-Batch-Ack"
 	edgeTrafficBatchMaxMemory       = 512
 	edgeEgressTicketTTL             = 2 * time.Minute
-	edgeMaxTicketBytes       = 16 << 10
-	edgeHeartbeatBodyLimit   = 1 << 20
-	edgeNodeDefaultPort      = 19090
-	edgeInstallScriptRawBase = "https://raw.githubusercontent.com/SonthyR/EMBY/master/install.sh"
-	ispSettingNonMainlandKey = "_non_mainland"
-	ispSettingEdgeBindIPKey  = "_edge_bind_client_ip"
-	edgeIPMismatchAlertTTL   = 15 * time.Minute
-	ispStrategyPriority      = "priority"
-	ispStrategyBalance       = "balance"
-	speedtestMetricMaxAge    = 30 * 24 * time.Hour
+	edgeMaxTicketBytes              = 16 << 10
+	edgeHeartbeatBodyLimit          = 1 << 20
+	edgeNodeDefaultPort             = 19090
+	edgeInstallScriptRawBase        = "https://raw.githubusercontent.com/SonthyR/EMBY/master/install.sh"
+	ispSettingNonMainlandKey        = "_non_mainland"
+	ispSettingEdgeBindIPKey         = "_edge_bind_client_ip"
+	edgeIPMismatchAlertTTL          = 15 * time.Minute
+	ispStrategyPriority             = "priority"
+	ispStrategyBalance              = "balance"
+	speedtestMetricMaxAge           = 30 * 24 * time.Hour
 )
 
 func normalizeISPStrategy(raw string) (string, bool) {
@@ -261,12 +261,12 @@ func edgeEgressKeyFromToken(token string) []byte {
 }
 
 type edgeEgressTicket struct {
-	Version   int    `json:"v"`
-	NodeID    int64  `json:"n"`
-	TargetURL string `json:"t"`
-	Host      string `json:"h,omitempty"`
+	Version      int                     `json:"v"`
+	NodeID       int64                   `json:"n"`
+	TargetURL    string                  `json:"t"`
+	Host         string                  `json:"h,omitempty"`
 	DynamicGuard *edgeDynamicGuardPolicy `json:"dg,omitempty"`
-	ExpiresAt int64  `json:"exp"`
+	ExpiresAt    int64                   `json:"exp"`
 }
 
 func sealEdgeEgressTicket(token string, ticket edgeEgressTicket) (string, error) {
@@ -444,120 +444,120 @@ func openEdgePlaybackTicket(token, encoded string) (edgePlaybackTicket, error) {
 // Edge node DTOs and runtime state
 
 type EdgeNode struct {
-	ID                int64                 `json:"id"`
-	IsMaster          bool                  `json:"is_master,omitempty"`
-	Name              string                `json:"name"`
-	PublicPort        int                   `json:"public_port"`
-	ListenPort        int                   `json:"listen_port"`
-	PublicHost        string                `json:"public_host"`
-	PublicIP          string                `json:"public_ip"`
-	DetectedIP        string                `json:"detected_ip"`
-	TLSMode           string                `json:"tls_mode"`
-	AutoHTTPS         bool                  `json:"auto_https"`
-	CFDNSStatus       string                `json:"cf_dns_status,omitempty"`
-	CFRecordIP        string                `json:"cf_record_ip,omitempty"`
+	ID                 int64                 `json:"id"`
+	IsMaster           bool                  `json:"is_master,omitempty"`
+	Name               string                `json:"name"`
+	PublicPort         int                   `json:"public_port"`
+	ListenPort         int                   `json:"listen_port"`
+	PublicHost         string                `json:"public_host"`
+	PublicIP           string                `json:"public_ip"`
+	DetectedIP         string                `json:"detected_ip"`
+	TLSMode            string                `json:"tls_mode"`
+	AutoHTTPS          bool                  `json:"auto_https"`
+	CFDNSStatus        string                `json:"cf_dns_status,omitempty"`
+	CFRecordIP         string                `json:"cf_record_ip,omitempty"`
 	Enabled            bool                  `json:"enabled"`
 	AutoCircuitBreaker *bool                 `json:"auto_circuit_breaker,omitempty"`
 	ProbeMode          string                `json:"probe_mode,omitempty"`
-	TrafficQuota      int64                 `json:"traffic_quota"`
-	TrafficUsed       int64                 `json:"traffic_used"`
-	ResetDay          int                   `json:"traffic_reset_day"`
-	NextResetAt       string                `json:"next_reset_at,omitempty"`
-	MaxBalanceStreams int                   `json:"max_balance_streams"`
-	Note              string                `json:"note"`
-	AgentVersion      string                `json:"agent_version"`
-	MasterVersion     string                `json:"master_version,omitempty"`
-	UpgradeAvailable  bool                  `json:"upgrade_available"`
-	UpgradeTarget     string                `json:"upgrade_target,omitempty"`
-	UpgradeStatus     string                `json:"upgrade_status,omitempty"`
-	LastSeenAt        string                `json:"last_seen_at"`
-	Online            bool                  `json:"online"`
-	TLSActive         bool                  `json:"tls_active"`
-	ActiveStreams     int                   `json:"active_streams"`
-	CurrentBps        int64                 `json:"current_bps"`
-	MemoryBytes       uint64                `json:"memory_bytes"`
-	UptimeSec         int64                 `json:"uptime_sec"`
-	UpstreamLatencies []edgeSiteLatency     `json:"upstream_latencies,omitempty"`
-	SpeedMetrics      []edgeNodeSpeedMetric `json:"speed_metrics,omitempty"`
-	ISPHealth         []edgeISPHealthView   `json:"isp_health,omitempty"`
-	AnyCircuitTripped bool                  `json:"any_circuit_tripped,omitempty"`
-	PublicURL         string                `json:"public_url"`
-	Status            string                `json:"status"` // online, offline, disabled, quota, waiting
-	InstallCommand    string                `json:"install_command,omitempty"`
-	UninstallCommand  string                `json:"uninstall_command,omitempty"`
-	CreatedAt         string                `json:"created_at"`
-	UpdatedAt         string                `json:"updated_at"`
+	TrafficQuota       int64                 `json:"traffic_quota"`
+	TrafficUsed        int64                 `json:"traffic_used"`
+	ResetDay           int                   `json:"traffic_reset_day"`
+	NextResetAt        string                `json:"next_reset_at,omitempty"`
+	MaxBalanceStreams  int                   `json:"max_balance_streams"`
+	Note               string                `json:"note"`
+	AgentVersion       string                `json:"agent_version"`
+	MasterVersion      string                `json:"master_version,omitempty"`
+	UpgradeAvailable   bool                  `json:"upgrade_available"`
+	UpgradeTarget      string                `json:"upgrade_target,omitempty"`
+	UpgradeStatus      string                `json:"upgrade_status,omitempty"`
+	LastSeenAt         string                `json:"last_seen_at"`
+	Online             bool                  `json:"online"`
+	TLSActive          bool                  `json:"tls_active"`
+	ActiveStreams      int                   `json:"active_streams"`
+	CurrentBps         int64                 `json:"current_bps"`
+	MemoryBytes        uint64                `json:"memory_bytes"`
+	UptimeSec          int64                 `json:"uptime_sec"`
+	UpstreamLatencies  []edgeSiteLatency     `json:"upstream_latencies,omitempty"`
+	SpeedMetrics       []edgeNodeSpeedMetric `json:"speed_metrics,omitempty"`
+	ISPHealth          []edgeISPHealthView   `json:"isp_health,omitempty"`
+	AnyCircuitTripped  bool                  `json:"any_circuit_tripped,omitempty"`
+	PublicURL          string                `json:"public_url"`
+	Status             string                `json:"status"` // online, offline, disabled, quota, waiting
+	InstallCommand     string                `json:"install_command,omitempty"`
+	UninstallCommand   string                `json:"uninstall_command,omitempty"`
+	CreatedAt          string                `json:"created_at"`
+	UpdatedAt          string                `json:"updated_at"`
 }
 
 type EdgeNodeInput struct {
-	Name         string `json:"name"`
-	PublicPort   int    `json:"public_port"`
-	ListenPort   int    `json:"listen_port"`
-	PublicHost   string `json:"public_host"`
-	PublicIP     string `json:"public_ip"`
-	TLSMode      string `json:"tls_mode"`
-	AutoHTTPS    bool   `json:"auto_https"`
+	Name               string `json:"name"`
+	PublicPort         int    `json:"public_port"`
+	ListenPort         int    `json:"listen_port"`
+	PublicHost         string `json:"public_host"`
+	PublicIP           string `json:"public_ip"`
+	TLSMode            string `json:"tls_mode"`
+	AutoHTTPS          bool   `json:"auto_https"`
 	Enabled            *bool  `json:"enabled"`
 	AutoCircuitBreaker *bool  `json:"auto_circuit_breaker"`
 	ProbeMode          string `json:"probe_mode"`
-	TrafficQuota      int64  `json:"traffic_quota"`
-	ResetDay          int    `json:"traffic_reset_day"`
-	MaxBalanceStreams int    `json:"max_balance_streams"`
-	Note              string `json:"note"`
+	TrafficQuota       int64  `json:"traffic_quota"`
+	ResetDay           int    `json:"traffic_reset_day"`
+	MaxBalanceStreams  int    `json:"max_balance_streams"`
+	Note               string `json:"note"`
 }
 
 type edgeNodeLiveState struct {
-	id                  int64
-	name                string
-	publicPort          int
-	listenPort          int
-	publicHost          string
-	publicIP            string
-	detectedIP          string
-	tlsMode             string
-	autoHTTPS           bool
-	cfRecordID          string
-	cfRecordType        string
-	cfRecordIP          string
-	cfDNSStatus         string
-	tokenHash           string
-	tokenPlain          string
-	enabled             bool
-	monitorISPOnly      bool
-	probeMode           string
-	quota               int64
-	persistedUsed       int64
-	resetDay            int
-	resetPeriod         string
-	maxBalanceStreams   int
-	note                string
-	agentVersion        string
-	lastSeen            time.Time
-	tlsActive           bool
-	activeStreams       int
-	currentBps          int64
-	memoryBytes         uint64
-	uptimeSec           int64
-	upstreamLatencies   map[int64]int
-	upgradeTarget       string
-	upgradeRequestID    string
-	upgradeStatus       string
-	alertSeenOnline     bool
-	alertKnownOffline   bool
-	alertQuota80Period  string
-	alertQuota100Period string
-	supportsSpeedtest    bool
-	supportsDirectPopup  bool
-	supportsEgress       bool
-	supportsDynamicGuard bool
+	id                     int64
+	name                   string
+	publicPort             int
+	listenPort             int
+	publicHost             string
+	publicIP               string
+	detectedIP             string
+	tlsMode                string
+	autoHTTPS              bool
+	cfRecordID             string
+	cfRecordType           string
+	cfRecordIP             string
+	cfDNSStatus            string
+	tokenHash              string
+	tokenPlain             string
+	enabled                bool
+	monitorISPOnly         bool
+	probeMode              string
+	quota                  int64
+	persistedUsed          int64
+	resetDay               int
+	resetPeriod            string
+	maxBalanceStreams      int
+	note                   string
+	agentVersion           string
+	lastSeen               time.Time
+	tlsActive              bool
+	activeStreams          int
+	currentBps             int64
+	memoryBytes            uint64
+	uptimeSec              int64
+	upstreamLatencies      map[int64]int
+	upgradeTarget          string
+	upgradeRequestID       string
+	upgradeStatus          string
+	alertSeenOnline        bool
+	alertKnownOffline      bool
+	alertQuota80Period     string
+	alertQuota100Period    string
+	supportsSpeedtest      bool
+	supportsDirectPopup    bool
+	supportsEgress         bool
+	supportsDynamicGuard   bool
 	supportsClientIPCompat bool
-	lastAgentInstance    string
-	ispHealth           map[string]*ispHealthState
-	ispProbeSeq         uint64
-	ispForceProbeID     string
-	ispProbeInstance    [16]byte
-	ispProbeGeneration  uint64
-	ispProbeSeenAt      time.Time
+	lastAgentInstance      string
+	ispHealth              map[string]*ispHealthState
+	ispProbeSeq            uint64
+	ispForceProbeID        string
+	ispProbeInstance       [16]byte
+	ispProbeGeneration     uint64
+	ispProbeSeenAt         time.Time
 
 	pending           atomic.Int64
 	persistedTotalIn  int64
@@ -656,6 +656,9 @@ func (n *edgeNodeLiveState) statusAt(now time.Time) string {
 	if !n.enabled {
 		return "disabled"
 	}
+	// Quota is a soft limit: "quota" means the node is deprioritized in
+	// dispatch, not blocked. Dispatch still falls back to it (or the master)
+	// when no other node is available.
 	if n.quota > 0 && n.totalUsed() >= n.quota {
 		return "quota"
 	}
@@ -681,6 +684,10 @@ func (n *edgeNodeLiveState) reachableForControlAt(now time.Time) bool {
 	return n.publicURL() != ""
 }
 
+// routableAt reports whether the node may take new traffic. An
+// over-quota node is excluded from the candidate pool (soft limit), but
+// dispatch always falls back to the master when no candidate remains, so
+// quota alone never produces a 503.
 func (n *edgeNodeLiveState) routableAt(now time.Time) bool {
 	if !n.reachableForControlAt(now) {
 		return false
@@ -770,25 +777,26 @@ type edgeNodeRuntime struct {
 	pm        *ProxyManager
 	ip2region *ip2regionManager
 
-	mu                   sync.RWMutex
-	master               masterNodeState
-	nodes                map[int64]*edgeNodeLiveState
-	routes               map[string][]ispRouteRule // isp_group -> ordered rules
-	blocked              map[string]bool           // isp_group -> block_connect enabled
-	strategies           map[string]string         // isp_group -> priority | auto | balance
+	mu                    sync.RWMutex
+	master                masterNodeState
+	nodes                 map[int64]*edgeNodeLiveState
+	routes                map[string][]ispRouteRule // isp_group -> ordered rules
+	blocked               map[string]bool           // isp_group -> block_connect enabled
+	strategies            map[string]string         // isp_group -> priority | auto | balance
 	balanceOrderRevisions map[string]int64
-	speedMetrics         map[int64]map[string]edgeNodeSpeedMetric
-	rrCounters           map[string]*atomic.Uint64
-	blockNonMainland     bool
-	edgeBindClientIP     bool
-	edgeBindClientIPMode string
-	ipMismatchAlerts     map[int64]edgeIPMismatchAlert
-	ispProbe             ISPProbeSettings
-	ispProbeClaimKey     [32]byte
-	pendingISPAlerts     []ispProbeAlert
-	flushMu              sync.Mutex
-	reloadMu             sync.Mutex
-	speedReloadMu        sync.Mutex
+	speedMetrics          map[int64]map[string]edgeNodeSpeedMetric
+	rrCounters            map[string]*atomic.Uint64
+	blockNonMainland      bool
+	edgeBindClientIP      bool
+	edgeBindClientIPMode  string
+	ipMismatchAlerts      map[int64]edgeIPMismatchAlert
+	ispProbe              ISPProbeSettings
+	ispProbeClaimKey      [32]byte
+	pendingISPAlerts      []ispProbeAlert
+	ipLookupFailLogAt     atomic.Int64 // UnixNano of the last throttled ip2region-failure log
+	flushMu               sync.Mutex
+	reloadMu              sync.Mutex
+	speedReloadMu         sync.Mutex
 }
 
 func newEdgeNodeRuntime(db *DB, pm *ProxyManager, ip2 *ip2regionManager) *edgeNodeRuntime {
@@ -797,19 +805,19 @@ func newEdgeNodeRuntime(db *DB, pm *ProxyManager, ip2 *ip2regionManager) *edgeNo
 		counters[g] = &atomic.Uint64{}
 	}
 	rt := &edgeNodeRuntime{
-		db:               db,
-		pm:               pm,
-		ip2region:        ip2,
-		nodes:            make(map[int64]*edgeNodeLiveState),
-		routes:           make(map[string][]ispRouteRule),
-		blocked:          make(map[string]bool),
-		strategies:       make(map[string]string),
-		speedMetrics:     make(map[int64]map[string]edgeNodeSpeedMetric),
-		rrCounters:       counters,
-		edgeBindClientIP: true,
+		db:                   db,
+		pm:                   pm,
+		ip2region:            ip2,
+		nodes:                make(map[int64]*edgeNodeLiveState),
+		routes:               make(map[string][]ispRouteRule),
+		blocked:              make(map[string]bool),
+		strategies:           make(map[string]string),
+		speedMetrics:         make(map[int64]map[string]edgeNodeSpeedMetric),
+		rrCounters:           counters,
+		edgeBindClientIP:     true,
 		edgeBindClientIPMode: edgeIPModeCompatible,
-		ipMismatchAlerts: make(map[int64]edgeIPMismatchAlert),
-		ispProbe:         defaultISPProbeSettings(),
+		ipMismatchAlerts:     make(map[int64]edgeIPMismatchAlert),
+		ispProbe:             defaultISPProbeSettings(),
 	}
 	_, _ = rand.Read(rt.ispProbeClaimKey[:])
 	if db != nil {
@@ -1060,7 +1068,10 @@ func (rt *edgeNodeRuntime) reload() error {
 			delete(rt.nodes, id)
 		}
 	}
-	// Guarantee every ISP group contains master (0) and every existing node.
+	// Guarantee every ISP group contains master (0). Nodes are NOT
+	// auto-added here: a node joins a group only when it is created
+	// (default: all groups) or an admin adds it. Removing a node from a
+	// group must stick — a reload must not silently put it back.
 	for _, group := range allISPGroups {
 		existing := routes[group]
 		present := make(map[int64]bool, len(existing))
@@ -1073,11 +1084,6 @@ func (rt *edgeNodeRuntime) reload() error {
 		}
 		if !present[0] {
 			filtered = append([]ispRouteRule{{NodeID: 0, SortOrder: 1, Enabled: true}}, filtered...)
-		}
-		for _, item := range list {
-			if !present[item.id] {
-				filtered = append(filtered, ispRouteRule{NodeID: item.id, SortOrder: len(filtered) + 1, Enabled: true})
-			}
 		}
 		routes[group] = filtered
 	}
@@ -1299,17 +1305,17 @@ func (rt *edgeNodeRuntime) strategyForGroupLocked(group string) string {
 }
 
 type edgeRouteDecision struct {
-	ISPGroup      string
-	ISPLabel      string
-	Region        string
-	ISP           string
-	NonMainlandCN bool
-	NodeID        int64 // 0 = master, -1 = blocked
-	NodeName      string
-	PublicURL     string
-	Token         string
-	Blocked       bool
-	BlockReason   string // "non_mainland" or "group"
+	ISPGroup             string
+	ISPLabel             string
+	Region               string
+	ISP                  string
+	NonMainlandCN        bool
+	NodeID               int64 // 0 = master, -1 = blocked
+	NodeName             string
+	PublicURL            string
+	Token                string
+	Blocked              bool
+	BlockReason          string // "non_mainland" or "group"
 	balanceOrderRevision int64
 }
 
@@ -1343,12 +1349,21 @@ type balanceCandidate struct {
 
 // pickBalanceCandidateLocked selects a node in Waterfall + Ordered Overflow order:
 //  1. Sticky: if the watching device session already has an assigned node that is
-//     still in candidates, keep it on that node.
+//     still in candidates, keep it on that node. Stickiness wins over the
+//     per-node cap (maxBalanceStreams): a sticky session is never moved to
+//     another node just because its node is at cap — the cap is a soft,
+//     statistical limit, and bursts may land many sessions on one node.
 //  2. Phase 1 (Waterfall fill): scan candidates #1 -> #N in drag-sort order and pick
 //     the first node whose active watching session count < maxBalanceStreams.
 //  3. Phase 2 (All full -> Ordered overflow): pick the node with the smallest
 //     excess (activeSessions - maxBalanceStreams), breaking ties strictly by #1 -> #N
 //     order (e.g. for 3 nodes capped at 2: #7->#1, #8->#2, #9->#3, #10->#1).
+//
+// The per-node cap is a SOFT, statistical limit, not an atomic reservation:
+// this function reads the current watching counts and picks a node, but it
+// does not reserve a slot. Concurrent dispatches can all read the same
+// count and land on the same node, so a burst of viewers may temporarily
+// exceed a node's cap. That is accepted by design (no pre-reservation).
 func pickBalanceCandidateLocked(
 	candidates []balanceCandidate,
 	watchingCounts map[int64]int,
@@ -1492,10 +1507,10 @@ func (rt *edgeNodeRuntime) lookupISPGroup(clientIP string) string {
 
 func (rt *edgeNodeRuntime) selectEgressTargetLocked(group string, watchingCounts map[int64]int, hasShareCounts bool, now time.Time) (edgeRouteDecision, int64) {
 	decision := edgeRouteDecision{
-		ISPGroup: group,
-		ISPLabel: ispGroupLabel(group),
-		NodeID:   0,
-		NodeName: rt.masterDisplayNameLocked(),
+		ISPGroup:             group,
+		ISPLabel:             ispGroupLabel(group),
+		NodeID:               0,
+		NodeName:             rt.masterDisplayNameLocked(),
 		balanceOrderRevision: rt.balanceOrderRevisions[group],
 	}
 	rules := rt.routes[group]
@@ -1507,6 +1522,9 @@ func (rt *edgeNodeRuntime) selectEgressTargetLocked(group string, watchingCounts
 				continue
 			}
 			if rule.NodeID == 0 {
+				// Quota is a soft limit: an over-quota master is skipped
+				// here, but the caller still falls back to it when no
+				// edge node is available.
 				if rt.masterQuotaExceededLocked() {
 					continue
 				}
@@ -1530,6 +1548,13 @@ func (rt *edgeNodeRuntime) selectEgressTargetLocked(group string, watchingCounts
 				})
 			}
 		}
+		// No sticky node here: this is the edge_full egress path, where
+		// stickiness is the session's bound egress node (resolveEdgeFullDecision
+		// checks the session/pinned node first). By the time a dispatch reaches
+		// this selector it is unbound (first dispatch), so there is no sticky
+		// node to honor. Threading a token hash through resolveEdgeFullDecision
+		// -> selectEgressDecision -> selectEgressTargetLocked to recover one
+		// was judged too risky for a rare legacy edge case.
 		if chosen := pickBalanceCandidateLocked(candidates, watchingCounts, hasShareCounts, 0, false); chosen != nil {
 			if chosen.nodeID == 0 {
 				return decision, -1
@@ -1680,6 +1705,23 @@ func (rt *edgeNodeRuntime) evaluateEdgeFullHandoff(clientIP string, currentNodeI
 	return eval
 }
 
+// logIPLookupFailureThrottled logs a public-IP region lookup failure at
+// most once per 10 minutes. A failed lookup is NOT a routing error: the IP
+// is routed by the "other" ISP group (fail-open), never blocked and never
+// assigned to a carrier group it was not matched to. The log exists so a
+// broken or missing region database is visible instead of silent.
+func (rt *edgeNodeRuntime) logIPLookupFailureThrottled(clientIP, reason string) {
+	now := time.Now()
+	last := rt.ipLookupFailLogAt.Load()
+	if last > 0 && now.Sub(time.Unix(0, last)) < 10*time.Minute {
+		return
+	}
+	if !rt.ipLookupFailLogAt.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	log.Printf("[isp] ip2region lookup failed for %s (%s); routing by \"other\" group (fail-open)", clientIP, reason)
+}
+
 func (rt *edgeNodeRuntime) selectNodeForIPInternal(clientIP, shareTokenHash string, _ bool) edgeRouteDecision {
 	decision := edgeRouteDecision{
 		ISPGroup: ispGroupOther,
@@ -1701,6 +1743,16 @@ func (rt *edgeNodeRuntime) selectNodeForIPInternal(clientIP, shareTokenHash stri
 		decision.Region = res.Region
 		decision.ISP = res.ISP
 		decision.NonMainlandCN = res.NonMainlandCN
+		if isPublic && !lookupFound {
+			// Fail-open: a public IP whose ISP cannot be determined keeps
+			// the default "other" group (set above), so it is routed by
+			// the other-group rules, never blocked and never assigned to
+			// a carrier group it was not matched to.
+			rt.logIPLookupFailureThrottled(clientIP, "lookup failed")
+		}
+	} else if isPublic {
+		// No region library loaded: same fail-open policy.
+		rt.logIPLookupFailureThrottled(clientIP, "ip2region not loaded")
 	}
 	now := routeScheduleNow()
 	// Fetch share watching counts & session stickiness BEFORE acquiring rt.mu
@@ -1721,6 +1773,8 @@ func (rt *edgeNodeRuntime) selectNodeForIPInternal(clientIP, shareTokenHash stri
 	masterName := rt.masterDisplayNameLocked()
 	decision.NodeName = masterName
 	if isPublic {
+		// block_non_mainland only applies when the lookup actually matched
+		// (lookupFound). An unmatched public IP is routed by "other", not blocked.
 		if rt.blockNonMainland && lookupFound && decision.NonMainlandCN {
 			decision.Blocked = true
 			decision.BlockReason = "non_mainland"
@@ -1745,6 +1799,9 @@ func (rt *edgeNodeRuntime) selectNodeForIPInternal(clientIP, shareTokenHash stri
 				continue
 			}
 			if rule.NodeID == 0 {
+				// Quota is a soft limit: an over-quota master is skipped
+				// here, but dispatch still falls back to it when no edge
+				// node is available.
 				if rt.masterQuotaExceededLocked() {
 					continue
 				}
@@ -1779,6 +1836,36 @@ func (rt *edgeNodeRuntime) selectNodeForIPInternal(clientIP, shareTokenHash stri
 		decision.NodeID = 0
 		decision.NodeName = masterName
 		return decision
+	}
+
+	// Priority: a watching session stays on its sticky node when that node
+	// is still a candidate in this group — the same "sticky wins" policy as
+	// balance (see pickBalanceCandidateLocked). The sticky node must still
+	// satisfy this group's rules (enabled, in schedule, routable, and, for
+	// master, not over its soft quota); otherwise the priority order below
+	// applies.
+	if hasSticky {
+		for _, rule := range rules {
+			if rule.NodeID != stickyNodeID || !rule.Enabled || !rule.isScheduledActiveAt(now) {
+				continue
+			}
+			if stickyNodeID == 0 {
+				if !rt.masterQuotaExceededLocked() {
+					decision.NodeID = 0
+					decision.NodeName = masterName
+					return decision
+				}
+				break
+			}
+			if node := rt.nodes[stickyNodeID]; node != nil && node.routableForGroupAt(decision.ISPGroup, now) {
+				decision.NodeID = node.id
+				decision.NodeName = node.name
+				decision.PublicURL = node.publicURL()
+				decision.Token = node.tokenPlain
+				return decision
+			}
+			break
+		}
 	}
 
 	for _, rule := range rules {
@@ -2238,6 +2325,9 @@ func (a *App) handleEdgeNodes(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// New nodes join all ISP groups by default (admin decision). The
+		// admin can remove a node from a group afterwards; reload() will not
+		// re-add it.
 		for _, group := range allISPGroups {
 			var maxOrder int
 			_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM isp_route_rules WHERE isp_group=?`, group).Scan(&maxOrder)
@@ -2665,11 +2755,11 @@ func (a *App) buildISPRoutesPayload() map[string]any {
 		a.pm.edges.mu.RUnlock()
 	}
 	return map[string]any{
-		"block_non_mainland":  blockNonMainland,
-		"edge_bind_client_ip": edgeBindClientIP,
+		"block_non_mainland":       blockNonMainland,
+		"edge_bind_client_ip":      edgeBindClientIP,
 		"edge_bind_client_ip_mode": edgeBindClientIPMode,
 		"legacy_ip_check_nodes":    legacyIPCheckNodes,
-		"groups":              a.buildISPRouteGroups(),
+		"groups":                   a.buildISPRouteGroups(),
 	}
 }
 
@@ -2702,6 +2792,9 @@ func (a *App) buildISPRouteGroups() []ispRouteGroupView {
 		}
 
 		// Determine active node(s) according to the active dispatch strategy.
+		// Quota is a soft limit, and dispatch always falls back to the master
+		// when no candidate remains, so this pool is never empty in practice:
+		// the displayed Active set matches what dispatch will actually use.
 		activePool := make(map[int64]bool)
 		if !blockConnect {
 			switch strategy {
@@ -2835,13 +2928,13 @@ func (a *App) handleISPRoutes(w http.ResponseWriter, r *http.Request) {
 		a.jsonOK(w, a.buildISPRoutesPayload())
 	case http.MethodPut:
 		var req struct {
-			BlockNonMainland *bool   `json:"block_non_mainland"`
-			EdgeBindClientIP *bool   `json:"edge_bind_client_ip"`
+			BlockNonMainland     *bool   `json:"block_non_mainland"`
+			EdgeBindClientIP     *bool   `json:"edge_bind_client_ip"`
 			EdgeBindClientIPMode *string `json:"edge_bind_client_ip_mode"`
-			Group            string  `json:"group"`
-			Strategy         *string `json:"strategy"`
-			BlockConnect     *bool   `json:"block_connect"`
-			Nodes            []struct {
+			Group                string  `json:"group"`
+			Strategy             *string `json:"strategy"`
+			BlockConnect         *bool   `json:"block_connect"`
+			Nodes                []struct {
 				NodeID            int64   `json:"node_id"`
 				Enabled           bool    `json:"enabled"`
 				MaxBalanceStreams *int    `json:"max_balance_streams,omitempty"`
@@ -3042,15 +3135,45 @@ func (a *App) handleISPRoutes(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			// Update only: a schedule patch must not silently add a node
+			// to a group it is not in. The node joins a group via the
+			// group's node list (or at creation); this endpoint only
+			// changes the schedule of an existing rule.
 			for _, g := range patchGroups {
-				var nextOrder int
-				_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + 1 FROM isp_route_rules WHERE isp_group=?`, g).Scan(&nextOrder)
-				if nextOrder <= 0 {
-					nextOrder = 1
-				}
-				if _, err := tx.Exec(`INSERT INTO isp_route_rules(isp_group, node_id, sort_order, enabled, schedule_mode, schedule_start, schedule_end) VALUES(?,?,?,1,?,?,?) ON CONFLICT(isp_group, node_id) DO UPDATE SET schedule_mode=excluded.schedule_mode, schedule_start=excluded.schedule_start, schedule_end=excluded.schedule_end`,
-					g, req.SchedulePatch.NodeID, nextOrder, patchMode, patchStart, patchEnd); err != nil {
+				res, err := tx.Exec(`UPDATE isp_route_rules SET schedule_mode=?, schedule_start=?, schedule_end=? WHERE isp_group=? AND node_id=?`,
+					patchMode, patchStart, patchEnd, g, req.SchedulePatch.NodeID)
+				if err != nil {
 					a.jsonErr(w, http.StatusInternalServerError, "保存时段策略失败")
+					return
+				}
+				if n, _ := res.RowsAffected(); n == 0 {
+					a.jsonErr(w, http.StatusBadRequest, "该节点不在此线路分组中，请先把节点加入分组再设置时段")
+					return
+				}
+			}
+		}
+		// The submitted node list is authoritative for this group: drop
+		// rules for nodes the admin removed, so a node stays out of a group
+		// once removed. Only runs when the client sent a node list
+		// (req.Nodes != nil); a settings-only update (strategy / block
+		// flag) leaves the rules alone. Master (0) is never dropped.
+		if req.Nodes != nil {
+			if len(seen) == 0 {
+				if _, err := tx.Exec(`DELETE FROM isp_route_rules WHERE isp_group=? AND node_id<>0`, req.Group); err != nil {
+					a.jsonErr(w, http.StatusInternalServerError, "保存线路排序失败")
+					return
+				}
+			} else {
+				args := make([]any, 0, len(seen)+1)
+				args = append(args, req.Group)
+				placeholders := make([]string, 0, len(seen))
+				for nodeID := range seen {
+					args = append(args, nodeID)
+					placeholders = append(placeholders, "?")
+				}
+				query := `DELETE FROM isp_route_rules WHERE isp_group=? AND node_id<>0 AND node_id NOT IN (` + strings.Join(placeholders, ",") + `)`
+				if _, err := tx.Exec(query, args...); err != nil {
+					a.jsonErr(w, http.StatusInternalServerError, "保存线路排序失败")
 					return
 				}
 			}
@@ -3187,15 +3310,15 @@ type agentTrafficReport struct {
 }
 
 type agentHeartbeatRequest struct {
-	Version             string                  `json:"version"`
-	ListenPort          int                     `json:"listen_port"`
-	TLSActive           bool                    `json:"tls_active"`
-	ActiveStreams       int                     `json:"active_streams"`
-	CurrentBps          int64                   `json:"current_bps"`
-	MemoryBytes         uint64                  `json:"memory_bytes"`
-	UptimeSec           int64                   `json:"uptime_sec"`
-	SupportsSpeedtest   bool                    `json:"supports_speedtest,omitempty"`
-	SupportsDirectPopup bool                    `json:"supports_direct_popup,omitempty"`
+	Version             string                         `json:"version"`
+	ListenPort          int                            `json:"listen_port"`
+	TLSActive           bool                           `json:"tls_active"`
+	ActiveStreams       int                            `json:"active_streams"`
+	CurrentBps          int64                          `json:"current_bps"`
+	MemoryBytes         uint64                         `json:"memory_bytes"`
+	UptimeSec           int64                          `json:"uptime_sec"`
+	SupportsSpeedtest   bool                           `json:"supports_speedtest,omitempty"`
+	SupportsDirectPopup bool                           `json:"supports_direct_popup,omitempty"`
 	UpstreamLatencies   map[int64]int                  `json:"upstream_latencies,omitempty"`
 	ISPProbeSeq         uint64                         `json:"isp_probe_seq,omitempty"`
 	ISPProbeResults     map[string]agentISPProbeResult `json:"isp_probe_results,omitempty"`

@@ -112,6 +112,11 @@ func (m *masterNodeState) totalUsed() int64 {
 	return m.persistedUsed + m.pending.Load()
 }
 
+// quotaExceeded reports whether the master has used up its configured
+// traffic quota. The quota is a SOFT limit: it only lowers the master's
+// dispatch priority (it is skipped while picking a candidate) and never
+// blocks traffic — when no other node is available, dispatch always falls
+// back to the master.
 func (m *masterNodeState) quotaExceeded() bool {
 	return m != nil && m.quota > 0 && m.totalUsed() >= m.quota
 }
@@ -140,6 +145,9 @@ func (rt *edgeNodeRuntime) masterDisplayName() string {
 	return name
 }
 
+// masterQuotaExceededLocked reports whether the master is over its quota.
+// The quota is a soft limit (see quotaExceeded): it only deprioritizes the
+// master in dispatch; it never refuses a request.
 func (rt *edgeNodeRuntime) masterQuotaExceededLocked() bool {
 	if rt == nil {
 		return false

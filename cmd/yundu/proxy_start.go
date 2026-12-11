@@ -575,14 +575,41 @@ func (pm *ProxyManager) StartSite(site Site) error {
 				if !sessionExists {
 					writeShareJSONError(w, http.StatusServiceUnavailable, "会话状态已变更，请重试")
 					return
-			}
+				}
 			}
 			var lockedNodeID int64
 			var edgeErr error
 			edgeFullDecision, lockedNodeID, edgeErr = resolveEdgeFullDecision(pm, site, requestLogEntry.ClientIP, edgeFullSession.egressNodeID, shareLogin != nil)
 			if edgeErr != nil {
-				writeShareJSONError(w, http.StatusServiceUnavailable, "当前绑定的从机离线或不可用，为保护源站账号安全已拦截本次请求")
-				return
+				// The bound node (pinned, or the session's node) is down.
+				// Instead of 503ing the playback, serve from master this
+				// once (temporary fallback) and keep the session bound to
+				// the failed node, so the next request's handoff can
+				// rebind it when it recovers (async rebind).
+				failedNodeID := edgeFullSession.egressNodeID
+				if site.EdgePinnedNodeID > 0 {
+					failedNodeID = site.EdgePinnedNodeID
+				}
+				failedNodeName := ""
+				if pm != nil && pm.edges != nil {
+					failedNodeName = pm.edges.nodeNameByID(failedNodeID)
+				}
+				if failedNodeName == "" {
+					failedNodeName = fmt.Sprintf("node #%d", failedNodeID)
+				}
+				if errors.Is(edgeErr, errEdgeFullNodeUnavailable) {
+					log.Printf("[edge-full] bound node %s (id=%d) unavailable (%v); temporarily serving from master, session stays bound for async rebind", failedNodeName, failedNodeID, edgeErr)
+					masterName := defaultMasterNodeName
+					if pm != nil && pm.edges != nil {
+						masterName = pm.edges.masterDisplayName()
+					}
+					edgeFullDecision = edgeRouteDecision{NodeID: 0, NodeName: masterName}
+					lockedNodeID = failedNodeID
+					edgeErr = nil
+				} else {
+					writeShareJSONError(w, http.StatusServiceUnavailable, "当前绑定的从机 "+failedNodeName+" 离线或不可用（"+edgeErr.Error()+"），为保护源站账号安全已拦截本次请求")
+					return
+				}
 			}
 			edgeFullResolved = true
 			if shareLogin != nil {

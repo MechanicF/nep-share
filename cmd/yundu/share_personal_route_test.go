@@ -154,7 +154,7 @@ func TestSharePersonalRouteValidationAndConflicts(t *testing.T) {
 		if _, err := app.normalizeShareUserInput(ShareUserInput{
 			Username:    "u-" + strings.ReplaceAll(bad, " ", ""),
 			Password:    "pass1234",
-			RoutePrefix: bad,
+			RoutePrefix: strPtr(bad),
 			Sites:       []ShareUserSiteInput{{SiteID: site.ID}},
 		}, 0, true); err == nil {
 			t.Fatalf("expected route_prefix %q to be rejected", bad)
@@ -164,14 +164,14 @@ func TestSharePersonalRouteValidationAndConflicts(t *testing.T) {
 	valid, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "wsuser",
 		Password:    "pass1234",
-		RoutePrefix: "WS",
+		RoutePrefix: strPtr("WS"),
 		Sites:       []ShareUserSiteInput{{SiteID: site.ID}},
 	}, 0, true)
 	if err != nil {
 		t.Fatalf("valid route_prefix rejected: %v", err)
 	}
-	if valid.RoutePrefix != "/ws" {
-		t.Fatalf("normalized route_prefix = %q, want /ws", valid.RoutePrefix)
+	if *valid.RoutePrefix != "/ws" {
+		t.Fatalf("normalized route_prefix = %q, want /ws", *valid.RoutePrefix)
 	}
 	firstID, err := app.saveShareUser(0, valid)
 	if err != nil {
@@ -183,14 +183,14 @@ func TestSharePersonalRouteValidationAndConflicts(t *testing.T) {
 	if _, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "other",
 		Password:    "pass1234",
-		RoutePrefix: "/ws",
+		RoutePrefix: strPtr("/ws"),
 		Sites:       []ShareUserSiteInput{{SiteID: site.ID}},
 	}, 0, true); err == nil {
 		t.Fatal("duplicate route_prefix should be rejected")
 	}
 	if _, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "wsuser",
-		RoutePrefix: "ws",
+		RoutePrefix: strPtr("ws"),
 		Sites:       []ShareUserSiteInput{{SiteID: site.ID}},
 	}, firstID, false); err != nil {
 		t.Fatalf("updating same user with same route_prefix failed: %v", err)
@@ -207,7 +207,7 @@ func TestSharePersonalRouteSwitchWhenIdle(t *testing.T) {
 	input, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "ws",
 		Password:    "secret123",
-		RoutePrefix: "ws",
+		RoutePrefix: strPtr("ws"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteA.ID}, {SiteID: siteB.ID}},
 	}, 0, true)
 	if err != nil {
@@ -270,47 +270,26 @@ func TestSharePersonalRouteSwitchWhenIdle(t *testing.T) {
 		t.Fatalf("shareText missing fixed route:\n%s", shareText)
 	}
 
-	// 5. Friend logs into self-service web UI and drags Site B to #1.
-	loginReq, _ := http.NewRequest(http.MethodPost, panel.URL+"/api/me/login", strings.NewReader(`{"username":"ws","password":"secret123"}`))
-	loginReq.Header.Set("Content-Type", "application/json")
-	loginReq.Header.Set("Origin", panel.URL)
-	loginRes, err := http.DefaultClient.Do(loginReq)
+	// 5. The preferred server is switched to Site B (the /api/me/sites/order
+	// endpoint was removed in nep.29, so the switch is driven the way the
+	// admin panel does it: direct sort_order write + reload + reconcile).
+	if _, err := app.db.db.Exec(`UPDATE share_user_sites SET sort_order=1 WHERE share_user_id=? AND site_id=?`, userID, siteB.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.db.db.Exec(`UPDATE share_user_sites SET sort_order=2 WHERE share_user_id=? AND site_id=?`, userID, siteA.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.reloadShareUsers()
+	revoked, draining, seamless := app.pm.shares.reconcileSiteSwitch(userID, false)
+	if revoked != 0 || draining != 0 || seamless != 1 {
+		t.Fatalf("reconcile after switch = revoked:%d draining:%d seamless:%d, want 0, 0, 1", revoked, draining, seamless)
+	}
+	switched, err := app.db.getShareUser(userID)
 	if err != nil {
-		t.Fatalf("/api/me/login: %v", err)
+		t.Fatalf("getShareUser after switch: %v", err)
 	}
-	_ = loginRes.Body.Close()
-	if loginRes.StatusCode != http.StatusOK {
-		t.Fatalf("/api/me/login = %d", loginRes.StatusCode)
-	}
-	var sessionCookie *http.Cookie
-	for _, c := range loginRes.Cookies() {
-		if c.Name == shareSessionCookie {
-			sessionCookie = c
-		}
-	}
-	if sessionCookie == nil {
-		t.Fatal("missing share session cookie")
-	}
-
-	orderPayload, _ := json.Marshal(map[string]any{"site_ids": []int64{siteB.ID, siteA.ID}})
-	orderReq, _ := http.NewRequest(http.MethodPut, panel.URL+"/api/me/sites/order", bytes.NewReader(orderPayload))
-	orderReq.Header.Set("Content-Type", "application/json")
-	orderReq.Header.Set("Origin", panel.URL)
-	orderReq.AddCookie(sessionCookie)
-	orderRes, err := http.DefaultClient.Do(orderReq)
-	if err != nil {
-		t.Fatalf("PUT /api/me/sites/order: %v", err)
-	}
-	var orderBody struct {
-		ActiveSiteID int64 `json:"active_site_id"`
-		Revoked      int   `json:"revoked"`
-		Draining     int   `json:"draining"`
-		Seamless     int   `json:"seamless"`
-	}
-	_ = json.NewDecoder(orderRes.Body).Decode(&orderBody)
-	_ = orderRes.Body.Close()
-	if orderRes.StatusCode != http.StatusOK || orderBody.ActiveSiteID != siteB.ID || orderBody.Revoked != 0 || orderBody.Draining != 0 || orderBody.Seamless != 1 {
-		t.Fatalf("order response = %d %+v", orderRes.StatusCode, orderBody)
+	if len(switched.Sites) == 0 || switched.Sites[0].SiteID != siteB.ID {
+		t.Fatalf("active site after switch = %+v, want siteB %d first", switched.Sites, siteB.ID)
 	}
 
 	// 6. Existing client token seamlessly hands off to Site B without re-login!
@@ -343,7 +322,7 @@ func TestSharePersonalRouteDrainsActiveVideoUntilStopped(t *testing.T) {
 	input, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "viewer",
 		Password:    "secret123",
-		RoutePrefix: "viewer",
+		RoutePrefix: strPtr("viewer"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteA.ID}, {SiteID: siteB.ID}},
 	}, 0, true)
 	if err != nil {
@@ -453,7 +432,7 @@ func TestSharePersonalRouteDrainsInFlightStreamOnAdminSwitchAndExpiresOnIdle(t *
 	input, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "streamuser",
 		Password:    "secret123",
-		RoutePrefix: "su",
+		RoutePrefix: strPtr("su"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteA.ID}, {SiteID: siteB.ID}},
 	}, 0, true)
 	if err != nil {
@@ -495,7 +474,7 @@ func TestSharePersonalRouteDrainsInFlightStreamOnAdminSwitchAndExpiresOnIdle(t *
 	// Admin switches this user to Site B ONLY (removing Site A in the backend).
 	adminBody, _ := json.Marshal(ShareUserInput{
 		Username:    "streamuser",
-		RoutePrefix: "su",
+		RoutePrefix: strPtr("su"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteB.ID}},
 	})
 	adminReq, _ := http.NewRequest(http.MethodPut, panel.URL+"/api/share-users/"+strconv.FormatInt(userID, 10), bytes.NewReader(adminBody))
@@ -553,7 +532,7 @@ func TestSharePersonalRouteFallbackWhenFirstSiteDisabled(t *testing.T) {
 	input, err := app.normalizeShareUserInput(ShareUserInput{
 		Username:    "fallback",
 		Password:    "secret123",
-		RoutePrefix: "fb",
+		RoutePrefix: strPtr("fb"),
 		Sites:       []ShareUserSiteInput{{SiteID: siteA.ID}, {SiteID: siteB.ID}},
 	}, 0, true)
 	if err != nil {
@@ -576,5 +555,114 @@ func TestSharePersonalRouteFallbackWhenFirstSiteDisabled(t *testing.T) {
 	resp, body := doShareLogin(t, panel.URL+"/fb", "real-beta", "pass-beta")
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "token-beta") {
 		t.Fatalf("login with #1 disabled = %d %s, want token-beta", resp.StatusCode, string(body))
+	}
+}
+
+// TestShareUserPartialUpdateKeepsOmittedFields is the regression test for
+// the P0 #1 data-loss bug: a partial PUT (the legacy panel only sends the
+// fields it edits) must not wipe route_prefix or the other optional fields.
+// An explicitly provided empty value still clears the field.
+func TestShareUserPartialUpdateKeepsOmittedFields(t *testing.T) {
+	app := newTestApp(t)
+	sitePort := freePort(t)
+	releasePort(sitePort)
+	site, err := app.db.CreateSiteRecord(Site{
+		Name:         "partial-site",
+		ListenPort:   sitePort,
+		IngressMode:  ingressModePath,
+		PathPrefix:   "/partial",
+		TargetURL:    "http://127.0.0.1:8096",
+		PlaybackMode: "direct",
+		StreamHosts:  "[]",
+		UAMode:       "infuse",
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("CreateSiteRecord: %v", err)
+	}
+	if err := app.pm.StartSite(*site); err != nil {
+		t.Fatalf("StartSite: %v", err)
+	}
+	t.Cleanup(func() { _ = app.pm.StopSite(site.ID) })
+
+	created, err := app.normalizeShareUserInput(ShareUserInput{
+		Username:             "partial",
+		Password:             "secret123",
+		RoutePrefix:          strPtr("keepme"),
+		Note:                 strPtr("original note"),
+		ExpiresAt:            strPtr("2030-01-01"),
+		TrafficQuota:         int64Ptr(10 * 1024 * 1024 * 1024),
+		MaxDevices:           intPtr(3),
+		MaxConcurrentStreams: intPtr(2),
+		SpeedLimit:           intPtr(50),
+		ResetDay:             intPtr(15),
+		Sites:                []ShareUserSiteInput{{SiteID: site.ID}},
+	}, 0, true)
+	if err != nil {
+		t.Fatalf("create normalize: %v", err)
+	}
+	id, err := app.saveShareUser(0, created)
+	if err != nil {
+		t.Fatalf("saveShareUser create: %v", err)
+	}
+
+	// Partial update: only username + sites, like the legacy panel payload.
+	updated, err := app.normalizeShareUserInput(ShareUserInput{
+		Username: "partial",
+		Sites:    []ShareUserSiteInput{{SiteID: site.ID}},
+	}, id, false)
+	if err != nil {
+		t.Fatalf("partial update normalize: %v", err)
+	}
+	if _, err := app.saveShareUser(id, updated); err != nil {
+		t.Fatalf("saveShareUser update: %v", err)
+	}
+	stored, err := app.db.getShareUser(id)
+	if err != nil {
+		t.Fatalf("getShareUser: %v", err)
+	}
+	if stored.RoutePrefix != "/keepme" {
+		t.Fatalf("route_prefix = %q, want /keepme (omitted field was wiped)", stored.RoutePrefix)
+	}
+	if stored.Note != "original note" {
+		t.Fatalf("note = %q, want original note", stored.Note)
+	}
+	if stored.ExpiresAt != "2030-01-01" {
+		t.Fatalf("expires_at = %q, want 2030-01-01", stored.ExpiresAt)
+	}
+	if stored.TrafficQuota != 10*1024*1024*1024 {
+		t.Fatalf("traffic_quota = %d, want %d", stored.TrafficQuota, 10*1024*1024*1024)
+	}
+	if stored.MaxDevices != 3 {
+		t.Fatalf("max_devices = %d, want 3", stored.MaxDevices)
+	}
+	if stored.MaxConcurrentStreams != 2 {
+		t.Fatalf("max_concurrent_streams = %d, want 2", stored.MaxConcurrentStreams)
+	}
+	if stored.SpeedLimit != 50 {
+		t.Fatalf("speed_limit = %d, want 50", stored.SpeedLimit)
+	}
+	if stored.ResetDay != 15 {
+		t.Fatalf("traffic_reset_day = %d, want 15", stored.ResetDay)
+	}
+
+	// Explicitly provided empty route_prefix still clears it.
+	cleared, err := app.normalizeShareUserInput(ShareUserInput{
+		Username:    "partial",
+		RoutePrefix: strPtr(""),
+		Sites:       []ShareUserSiteInput{{SiteID: site.ID}},
+	}, id, false)
+	if err != nil {
+		t.Fatalf("clear normalize: %v", err)
+	}
+	if _, err := app.saveShareUser(id, cleared); err != nil {
+		t.Fatalf("saveShareUser clear: %v", err)
+	}
+	stored, err = app.db.getShareUser(id)
+	if err != nil {
+		t.Fatalf("getShareUser: %v", err)
+	}
+	if stored.RoutePrefix != "" {
+		t.Fatalf("explicit empty route_prefix = %q, want empty", stored.RoutePrefix)
 	}
 }

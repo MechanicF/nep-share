@@ -232,6 +232,8 @@ async function openShareUserForm(user) {
     const payload = {
       username,
       password,
+      route_prefix: user ? (user.route_prefix || '') : '',
+      max_concurrent_streams: user ? (Number(user.max_concurrent_streams) || 0) : 0,
       note: document.getElementById('share-note').value.trim(),
       enabled: document.getElementById('share-enabled').checked,
       expires_at: document.getElementById('share-expires').value,
@@ -285,6 +287,7 @@ async function openShareUserMore(user) {
         if (action === 'toggle') {
           await API.updateShareUser(user.id, {
             username: user.username, password: '', note: user.note || '', enabled: !user.enabled,
+            route_prefix: user.route_prefix || '', max_concurrent_streams: Number(user.max_concurrent_streams) || 0,
             expires_at: user.expires_at || '', traffic_quota: Number(user.traffic_quota) || 0,
             max_devices: Number(user.max_devices) || 0, speed_limit: Number(user.speed_limit) || 0, traffic_reset_day: Number(user.traffic_reset_day) || 0,
             sites: (user.sites || []).map(site => ({ site_id: site.site_id, site_account_id: site.site_account_id || 0 })),

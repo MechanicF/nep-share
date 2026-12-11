@@ -266,3 +266,122 @@ func TestRouteSchedulePeakAvoidanceRoutingAndReorderPersistence(t *testing.T) {
 		t.Fatalf("expected all-dormant group to fall back safely to Master, got node=%d locked=%d", cuFallback.NodeID, cuLocked)
 	}
 }
+
+// TestISPRouteGroupRemovalSticks is the regression test for P0 #3: once an
+// admin removes a node from an ISP group, it must stay out (no silent
+// re-add by reload, no re-add by schedule_patch), and a schedule_patch for
+// a group the node is not in must fail instead of joining it.
+func TestISPRouteGroupRemovalSticks(t *testing.T) {
+	db, err := openDB(t.TempDir() + "/group-removal.db")
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	defer db.Close()
+
+	pm := NewProxyManager(db, nil)
+	pm.edges = newEdgeNodeRuntime(db, pm, nil)
+	app := &App{db: db, pm: pm}
+
+	natID, _ := insertTestEdgeNode(t, pm.edges, "removal-nat", "1.2.3.4", 19091)
+	optID, _ := insertTestEdgeNode(t, pm.edges, "removal-opt", "5.6.7.8", 19092)
+
+	putRoutes := func(body any) (int, string) {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPut, "/api/isp-routes", bytes.NewReader(raw))
+		rec := httptest.NewRecorder()
+		app.handleISPRoutes(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	countRules := func(group string, nodeID int64) int {
+		var n int
+		_ = db.db.QueryRow(`SELECT COUNT(*) FROM isp_route_rules WHERE isp_group=? AND node_id=?`, group, nodeID).Scan(&n)
+		return n
+	}
+
+	// Put both nodes + master into ct.
+	if code, body := putRoutes(map[string]any{
+		"group": ispGroupCT,
+		"nodes": []map[string]any{
+			{"node_id": natID, "enabled": true},
+			{"node_id": optID, "enabled": true},
+			{"node_id": 0, "enabled": true},
+		},
+	}); code != http.StatusOK {
+		t.Fatalf("PUT ct failed (%d): %s", code, body)
+	}
+	if countRules(ispGroupCT, natID) != 1 || countRules(ispGroupCT, optID) != 1 {
+		t.Fatal("expected both nodes in ct after PUT")
+	}
+
+	// Remove nat from ct by submitting a list without it.
+	if code, body := putRoutes(map[string]any{
+		"group": ispGroupCT,
+		"nodes": []map[string]any{
+			{"node_id": optID, "enabled": true},
+			{"node_id": 0, "enabled": true},
+		},
+	}); code != http.StatusOK {
+		t.Fatalf("PUT ct (remove nat) failed (%d): %s", code, body)
+	}
+	if countRules(ispGroupCT, natID) != 0 {
+		t.Fatal("PUT should delete the removed node's rule from the group")
+	}
+	if countRules(ispGroupCT, optID) != 1 {
+		t.Fatal("PUT must keep the listed node's rule")
+	}
+
+	// reload() must NOT re-add the removed node (reload only rebuilds the
+	// in-memory routes, so check those, not the DB).
+	if err := pm.edges.reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	pm.edges.mu.RLock()
+	inCT := false
+	for _, r := range pm.edges.routes[ispGroupCT] {
+		if r.NodeID == natID {
+			inCT = true
+		}
+	}
+	pm.edges.mu.RUnlock()
+	if inCT {
+		t.Fatal("reload re-added a node the admin removed from the group")
+	}
+
+	// schedule_patch for the removed node in ct must 400, not re-add it.
+	if code, _ := putRoutes(map[string]any{
+		"schedule_patch": map[string]any{
+			"node_id": natID, "groups": []string{ispGroupCT},
+			"schedule_mode": "avoid", "schedule_start": "19:30", "schedule_end": "00:30",
+		},
+	}); code != http.StatusBadRequest {
+		t.Fatalf("schedule_patch for a node not in the group should be 400, got %d", code)
+	}
+	if countRules(ispGroupCT, natID) != 0 {
+		t.Fatal("schedule_patch re-added a node to a group it is not in")
+	}
+
+	// schedule_patch for a node that IS in the group still works.
+	if code, body := putRoutes(map[string]any{
+		"schedule_patch": map[string]any{
+			"node_id": optID, "groups": []string{ispGroupCT},
+			"schedule_mode": "avoid", "schedule_start": "19:30", "schedule_end": "00:30",
+		},
+	}); code != http.StatusOK {
+		t.Fatalf("schedule_patch for a node in the group failed (%d): %s", code, body)
+	}
+	var mode string
+	_ = db.db.QueryRow(`SELECT schedule_mode FROM isp_route_rules WHERE isp_group=? AND node_id=?`, ispGroupCT, optID).Scan(&mode)
+	if mode != "avoid" {
+		t.Fatalf("schedule_mode = %q, want avoid", mode)
+	}
+
+	// A settings-only PUT (no nodes) must not wipe the group.
+	if code, body := putRoutes(map[string]any{
+		"group": ispGroupCT, "strategy": "balance",
+	}); code != http.StatusOK {
+		t.Fatalf("settings-only PUT failed (%d): %s", code, body)
+	}
+	if countRules(ispGroupCT, optID) != 1 {
+		t.Fatal("settings-only PUT must not delete group rules")
+	}
+}

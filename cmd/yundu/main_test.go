@@ -30,6 +30,12 @@ import (
 	"yundu/web"
 )
 
+// Pointer helpers for ShareUserInput literals: the optional fields are
+// pointers, so test literals wrap values with these.
+func strPtr(s string) *string { return &s }
+func intPtr(i int) *int       { return &i }
+func int64Ptr(i int64) *int64 { return &i }
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {

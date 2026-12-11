@@ -988,7 +988,7 @@ async function resetNodeCircuit(node: EdgeNode) {
               label="流量额度"
               for="mn-quota"
               :error="masterErrors.quota_gb"
-              help="GB，超额触发告警并优先分流至在线从机；面板不受限制。"
+              help="GB，软上限：超额只降优先级、优先分流至在线从机，不限流、不拒绝；无在线从机时仍由主站承载，面板不受限制。"
             >
               <input id="mn-quota" v-model="masterForm.quota_gb" class="input num" type="number" min="0" step="1" inputmode="decimal" placeholder="不限" />
             </UiField>
@@ -1004,7 +1004,7 @@ async function resetNodeCircuit(node: EdgeNode) {
             label="负载均衡承载流数（路）"
             for="mn-balance-cap"
             :error="masterErrors.max_balance_streams"
-            help="线路设为「负载均衡」时，该节点优先承接的观看设备数（1–99，默认 2）；满额后顺位溢出到下一台节点。"
+            help="线路设为「负载均衡」时，该节点优先承接的观看设备数（1–99，默认 2）；满额后顺位溢出到下一台节点。软上限：多人同时点播可能暂时超额，不做硬性拦截。"
           >
             <input id="mn-balance-cap" v-model="masterForm.max_balance_streams" class="input num" type="number" min="1" max="99" step="1" inputmode="numeric" />
           </UiField>
@@ -1119,7 +1119,7 @@ async function resetNodeCircuit(node: EdgeNode) {
             </div>
 
             <div class="grid">
-              <UiField label="流量额度" for="en-quota" :error="errors.quota_gb" help="GB，超额自动降级到其他节点">
+              <UiField label="流量额度" for="en-quota" :error="errors.quota_gb" help="GB，软上限：超额只降优先级、优先分流到其他节点，不限流、不拒绝；无其他可用节点时仍由本节点承载。">
                 <input id="en-quota" v-model="form.quota_gb" class="input num" type="number" min="0" step="1" inputmode="decimal" placeholder="不限" />
               </UiField>
               <UiField label="每月重置" for="en-reset" help="到这天清零已用流量">
@@ -1134,7 +1134,7 @@ async function resetNodeCircuit(node: EdgeNode) {
               label="负载均衡承载流数（路）"
               for="en-balance-cap"
               :error="errors.max_balance_streams"
-              help="线路设为「负载均衡」时，该从机优先承接的观看设备数（1–99，默认 2）；满额后顺位溢出到下一台节点。"
+              help="线路设为「负载均衡」时，该从机优先承接的观看设备数（1–99，默认 2）；满额后顺位溢出到下一台节点。软上限：多人同时点播可能暂时超额，不做硬性拦截。"
             >
               <input id="en-balance-cap" v-model="form.max_balance_streams" class="input num" type="number" min="1" max="99" step="1" inputmode="numeric" />
             </UiField>
