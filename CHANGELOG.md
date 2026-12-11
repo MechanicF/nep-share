@@ -1,5 +1,9 @@
 # 更新记录
 
+## v1.9.3-nep.27
+
+- 修 /me 单服用户看不到反代地址的 bug（nep.23 回归）：nep.23 删了“客户端固定地址”那块后，反代地址只剩“服务器地址”多服列表里显示，而那个列表要求启用服 > 1 个；有个人路由但只有 EMOS 一个服的用户两个分支都不显示，地址整个没了。把个人路由那块的条件从 length > 1 改成 >= 1，单服也能看到那一个服的个人路由地址；多服显示不变，没路由的仍走 fallback。补前端回归测试（单服/多服/无路由三种情况）。
+
 ## v1.9.3-nep.26
 
 - /me 测速只测实际会用的节点：分享用户调 direct-targets 时后端按用户 IP 查 ip2region 定运营商分组，再走 isp_route_rules 的 ISP 路由（selectNodeForSessionDispatch）只返回实际会用的那一个节点（兜底主站）；管理员仍返回全部节点。响应新增 isp_group/isp_label/blocked_reason。
