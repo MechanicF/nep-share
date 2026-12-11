@@ -1,5 +1,10 @@
 # 更新记录
 
+## v1.9.3-nep.25
+
+- 分享自助页（/me）新增节点测速：复用管理员 direct 测速，浏览器直连主站/边缘节点下载计时，显示各节点下行速度与 TTFB；测速流量不计入本期用量。direct-targets/direct-stream 接口接受分享用户会话，节点到外网的服务端测速与自定义目标仍仅限管理员。
+- direct 测速鉴权：新增 shareOrAdminMiddleware，direct-targets/direct-stream 接受管理员或分享用户会话，未登录仍回 401；并补回归测试（分享会话可调 direct 接口、管理员接口仍拒分享会话）。
+
 ## v1.9.3-nep.24
 
 - 分页 page 参数防溢出：page 超大时夹上界，(page-1)*limit 不再溢出变负；切片处加空页兜底，page=9223372036854775807 的请求回空页不再 500。

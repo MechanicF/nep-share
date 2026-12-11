@@ -415,6 +415,27 @@ func (a *App) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// shareOrAdminMiddleware accepts either an administrator session or a
+// share-user self-service session. It is intentionally narrow: only the
+// direct (browser-to-node) speedtest endpoints use it, so share users can
+// measure their own connection to a node from the /me page. The share
+// session is otherwise never accepted by the administrator middleware and
+// cannot reach any management endpoint; the server-side node speedtest
+// (targets/start/jobs/custom-targets) stays administrator-only.
+func (a *App) shareOrAdminMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, _, err := a.authenticatedSession(r); err == nil {
+			next(w, r)
+			return
+		}
+		if _, err := a.shareSessionUser(r); err == nil {
+			next(w, r)
+			return
+		}
+		a.jsonErr(w, http.StatusUnauthorized, "session expired or invalid")
+	}
+}
+
 // POST /api/auth/setup
 func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
