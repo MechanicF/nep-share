@@ -3171,6 +3171,7 @@ func (a *App) handleISPRoutes(w http.ResponseWriter, r *http.Request) {
 					args = append(args, nodeID)
 					placeholders = append(placeholders, "?")
 				}
+				// #nosec G202 -- 仅拼接 " ? " 占位符，节点 ID 全部作为参数传入，无 SQL 注入风险
 				query := `DELETE FROM isp_route_rules WHERE isp_group=? AND node_id<>0 AND node_id NOT IN (` + strings.Join(placeholders, ",") + `)`
 				if _, err := tx.Exec(query, args...); err != nil {
 					a.jsonErr(w, http.StatusInternalServerError, "保存线路排序失败")

@@ -1,5 +1,9 @@
 # 更新记录
 
+## v1.9.3-nep.31
+
+- gosec G202 误报加 #nosec 注释：cmd/yundu/edge_nodes.go 的 DELETE … NOT IN 查询只拼接 "?" 占位符，节点 ID 全部作为参数传入，无 SQL 注入风险；CI 的 Security lint（gosec）因此失败，注释后通过。
+
 ## v1.9.3-nep.30
 
 - Go 1.26.11 → 1.26.12，修 govulncheck 报的 5 个标准库漏洞（GO-2026-7052/7051/7049/7039/7037，net/http、mime/multipart）；govulncheck 重新跑过，退出 0。

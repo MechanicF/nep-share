@@ -20,7 +20,7 @@ COPY . .
 # Overwrite the committed UI artifacts with the freshly built ones so a
 # stale web/static/app can never silently ship in the image.
 COPY --from=frontend /app/web/static/app ./web/static/app
-ARG VERSION=v1.9.3-nep.30
+ARG VERSION=v1.9.3-nep.31
 RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -X main.appVersion=${VERSION}" -o meridian ./cmd/yundu
 
 # Runtime stage

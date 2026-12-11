@@ -9,7 +9,7 @@ export const session = reactive({
   role: 'admin' as Role,
   username: '',
   ephemeralSecret: false,
-  appVersion: 'v1.9.3-nep.30',
+  appVersion: 'v1.9.3-nep.31',
 })
 
 export async function checkSession() {
