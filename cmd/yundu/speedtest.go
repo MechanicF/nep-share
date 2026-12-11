@@ -2903,7 +2903,19 @@ func (a *App) handleSpeedtestDirectTargets(w http.ResponseWriter, r *http.Reques
 	// via ip2region, then the ordered isp_route_rules for that group,
 	// master as fallback).
 	var shareISPGroup, shareISPLabel, shareBlockedReason string
-	if isShare && a.pm != nil && a.pm.edges != nil {
+	if isShare {
+		if a.pm == nil || a.pm.edges == nil {
+			// The edge runtime is unavailable: fail explicitly instead of
+			// silently serving the master, which would measure the wrong
+			// node for this share user.
+			a.jsonOK(w, map[string]any{
+				"targets":        []directTarget{},
+				"isp_group":      "",
+				"isp_label":      "",
+				"blocked_reason": "节点服务暂不可用，请稍后重试",
+			})
+			return
+		}
 		decision := a.pm.edges.selectNodeForSessionDispatch(requestClientIP(r, a.trustedProxies), "")
 		shareISPGroup = decision.ISPGroup
 		shareISPLabel = decision.ISPLabel

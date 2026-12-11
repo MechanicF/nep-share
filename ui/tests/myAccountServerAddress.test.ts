@@ -148,4 +148,73 @@ describe('MyAccountView 服务器地址 (v1.9.3-nep.27)', () => {
     expect(text).not.toContain('个人路由')
     wrapper.unmount()
   })
+
+  it('有个人路由 + 0 个启用服时显示暂无可用服务器', async () => {
+    mockMeApi.get.mockResolvedValue(mePayload({ servers: [] }))
+    const wrapper = mount(MyAccountView)
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('服务器地址')
+    expect(text).toContain('暂无可用服务器')
+    wrapper.unmount()
+  })
+
+  it('有个人路由 + 只有已停用的服时显示暂无可用服务器', async () => {
+    mockMeApi.get.mockResolvedValue(mePayload({
+      servers: [
+        { site_id: 1, name: 'EMOS', enabled: false, active: false, addresses: ['https://video.emos.best/'], route_address: 'https://emby.example.com/alice/emos' },
+      ],
+    }))
+    const wrapper = mount(MyAccountView)
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('服务器地址')
+    expect(text).toContain('暂无可用服务器')
+    wrapper.unmount()
+  })
+
+  it('无个人路由 + 某服 addresses 为空时显示提示', async () => {
+    mockMeApi.get.mockResolvedValue(mePayload({
+      route_prefix: '',
+      route_url: '',
+      servers: [
+        { site_id: 1, name: 'EMOS', enabled: true, active: true, addresses: [] },
+      ],
+    }))
+    const wrapper = mount(MyAccountView)
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('EMOS')
+    expect(text).toContain('该服暂无可用地址，请联系分享人')
+    wrapper.unmount()
+  })
+
+  it('有个人路由 + 某服 route_address 为空时显示提示', async () => {
+    mockMeApi.get.mockResolvedValue(mePayload({
+      servers: [
+        { site_id: 1, name: 'EMOS', enabled: true, active: true, addresses: ['https://video.emos.best/'], route_address: '' },
+      ],
+    }))
+    const wrapper = mount(MyAccountView)
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('EMOS')
+    expect(text).toContain('该服暂无可用地址，请联系分享人')
+    wrapper.unmount()
+  })
+
+  it('登录设备数与已登录设备列表行数一致', async () => {
+    mockMeApi.get.mockResolvedValue(mePayload({
+      session_count: 1,
+      sessions: [
+        { session_id: 'a', site_id: 1, site_name: 'EMOS', device_name: 'Windows', client: 'WWPlayer', client_ip: '1.2.3.4', created_at: '2026-12-11T08:00:00Z', last_seen_at: '2026-12-11T08:00:00Z' },
+        { session_id: 'b', site_id: 1, site_name: 'EMOS', device_name: 'Windows', client: 'WWPlayer', client_ip: '1.2.3.4', created_at: '2026-12-11T08:00:00Z', last_seen_at: '2026-12-11T08:00:00Z' },
+      ],
+    }))
+    const wrapper = mount(MyAccountView)
+    await flushPromises()
+    const dds = wrapper.findAll('.pass-facts dd')
+    expect(dds[1].text()).toContain('2')
+    wrapper.unmount()
+  })
 })

@@ -56,7 +56,10 @@ func TestSpeedtestDirectAcceptsShareSession(t *testing.T) {
 	if adminRec.Code != http.StatusOK {
 		t.Fatalf("admin session: got %d, want 200 (body=%s)", adminRec.Code, adminRec.Body.String())
 	}
-	// Share session -> 200 with the master target.
+	// Share session -> 200 with no targets and an explicit error: the
+	// edge runtime is not set up in this test app, so the ISP selection
+	// cannot run and the handler must not silently fall back to the
+	// master (which would measure the wrong node).
 	shareRec := callTargets(&http.Cookie{Name: shareSessionCookie, Value: shareCookie})
 	if shareRec.Code != http.StatusOK {
 		t.Fatalf("share session: got %d, want 200 (body=%s)", shareRec.Code, shareRec.Body.String())
@@ -66,12 +69,16 @@ func TestSpeedtestDirectAcceptsShareSession(t *testing.T) {
 			NodeID   int64 `json:"node_id"`
 			IsMaster bool  `json:"is_master"`
 		} `json:"targets"`
+		BlockedReason string `json:"blocked_reason"`
 	}
 	if err := json.Unmarshal(shareRec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode direct-targets: %v", err)
 	}
-	if len(body.Targets) != 1 || !body.Targets[0].IsMaster || body.Targets[0].NodeID != 0 {
-		t.Fatalf("expected only the master target, got %+v", body.Targets)
+	if len(body.Targets) != 0 {
+		t.Fatalf("expected no targets when the edge runtime is unavailable, got %+v", body.Targets)
+	}
+	if body.BlockedReason == "" {
+		t.Fatalf("expected a blocked_reason when the edge runtime is unavailable")
 	}
 
 	// Share session can also download the master test stream (1 MB).
@@ -102,6 +109,77 @@ func TestSpeedtestDirectAcceptsShareSession(t *testing.T) {
 	adminOnly(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("share session on node speedtest: got %d, want 401", rec.Code)
+	}
+}
+
+// A share user must get an explicit error (empty targets + a reason)
+// when the edge runtime is unavailable, instead of silently falling back
+// to the master node. An administrator is unaffected and still sees the
+// master.
+func TestSpeedtestDirectTargetsShareEdgesNil(t *testing.T) {
+	app := newTestApp(t)
+	if _, err := app.db.CreateInitialUser("admin", "correct horse battery staple"); err != nil {
+		t.Fatalf("CreateInitialUser: %v", err)
+	}
+	adminToken, err := generateToken(1, "admin")
+	if err != nil {
+		t.Fatalf("generateToken: %v", err)
+	}
+	res, err := app.db.db.Exec(`INSERT INTO share_users(username, password_hash) VALUES('edges-nil-viewer', 'fixture')`)
+	if err != nil {
+		t.Fatalf("insert share user: %v", err)
+	}
+	shareID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("share user id: %v", err)
+	}
+	shareCookie := signShareSession(shareID, "fixture", time.Now())
+
+	directTargets := app.shareOrAdminMiddleware(app.handleSpeedtestDirectTargets)
+	callTargets := func(cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/speedtest/direct-targets", nil)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		directTargets(rec, req)
+		return rec
+	}
+	var body struct {
+		Targets []struct {
+			NodeID   int64 `json:"node_id"`
+			IsMaster bool  `json:"is_master"`
+		} `json:"targets"`
+		BlockedReason string `json:"blocked_reason"`
+	}
+	decode := func(rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode direct-targets: %v", err)
+		}
+	}
+
+	// Share session: empty targets + an explicit reason.
+	shareRec := callTargets(&http.Cookie{Name: shareSessionCookie, Value: shareCookie})
+	if shareRec.Code != http.StatusOK {
+		t.Fatalf("share session: got %d, want 200 (body=%s)", shareRec.Code, shareRec.Body.String())
+	}
+	decode(shareRec)
+	if len(body.Targets) != 0 {
+		t.Fatalf("share: expected no targets when edges is nil, got %+v", body.Targets)
+	}
+	if body.BlockedReason == "" {
+		t.Fatalf("share: expected a blocked_reason when edges is nil")
+	}
+
+	// Admin session: unaffected, still sees the master.
+	adminRec := callTargets(&http.Cookie{Name: sessionCookieName, Value: adminToken})
+	if adminRec.Code != http.StatusOK {
+		t.Fatalf("admin session: got %d, want 200 (body=%s)", adminRec.Code, adminRec.Body.String())
+	}
+	decode(adminRec)
+	if len(body.Targets) != 1 || !body.Targets[0].IsMaster || body.Targets[0].NodeID != 0 {
+		t.Fatalf("admin: expected only the master target, got %+v", body.Targets)
 	}
 }
 

@@ -114,7 +114,7 @@ flowchart LR
 ```yaml
 services:
   yundu:
-    image: ghcr.io/mechanicf/yundu:v1.9.3-nep.27
+    image: ghcr.io/mechanicf/yundu:v1.9.3-nep.28
     container_name: yundu
     restart: unless-stopped
     # 小内存主机建议保留内存上限，避免解析高峰挤占整机
@@ -187,8 +187,8 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -o yundu ./cmd/yundu
 
 ## 版本与开源致谢
 
-- 最新发布：`v1.9.3-nep.27` · [完整更新记录](CHANGELOG.md) · [Releases](https://github.com/MechanicF/nep-share/releases)
-- **版本号说明**：`v1.9.3-nep.27` 里 `v1.9.3` 是上游 Yundu 的基线版本，`-nep.27` 是本 fork 在该基线上的第 27 次修订；只升 `-nep.N` 不动基线，基线升级时另行说明。
+- 最新发布：`v1.9.3-nep.28` · [完整更新记录](CHANGELOG.md) · [Releases](https://github.com/MechanicF/nep-share/releases)
+- **版本号说明**：`v1.9.3-nep.28` 里 `v1.9.3` 是上游 Yundu 的基线版本，`-nep.27` 是本 fork 在该基线上的第 28 次修订；只升 `-nep.N` 不动基线，基线升级时另行说明。
 - **开源协议**：[MIT License](LICENSE)
 - **致谢上游**：NEP Share 基于 [SonthyR/EMBY](https://github.com/SonthyR/EMBY)（Yundu）二次开发，Yundu 基于 [snnabb/Meridian](https://github.com/snnabb/Meridian) `v1.14.2`（MIT）二次开发，完整保留原作者版权声明；上游原始说明见 [docs/MERIDIAN-README.md](docs/MERIDIAN-README.md)。
 - **社区交流**：欢迎在 [LINUX DO](https://linux.do) 社区交流使用体验与优化建议。

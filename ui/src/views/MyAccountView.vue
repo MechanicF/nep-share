@@ -17,7 +17,7 @@ import { STATUS_LABEL, STATUS_TONE } from '@/components/share/shareStatus'
 
 const me = ref<MyAccount | null>(null)
 const loadError = ref('')
-const pw = reactive({ open: false, current: '', next: '', busy: false, error: '' })
+const pw = reactive({ open: false, current: '', next: '', confirm: '', busy: false, error: '' })
 const redeem = reactive({ code: '', busy: false, error: '' })
 
 const kickingSessionId = ref('')
@@ -126,11 +126,12 @@ async function changePassword() {
   pw.error = ''
   if (!pw.current) return (pw.error = '请输入当前密码')
   if ([...pw.next].length < 4) return (pw.error = '新密码至少 4 个字符')
+  if (pw.next !== pw.confirm) return (pw.error = '两次输入的新密码不一致')
   pw.busy = true
   try {
     await meApi.password(pw.current, pw.next)
     toast.success('密码已修改，请在 Emby 客户端用新密码重新登录')
-    Object.assign(pw, { open: false, current: '', next: '' })
+    Object.assign(pw, { open: false, current: '', next: '', confirm: '' })
     load()
   } catch (error) {
     pw.error = errorMessage(error)
@@ -174,6 +175,10 @@ async function loadSpeedtestTarget() {
     st.ispLabel = res.isp_label || ''
     st.blockedReason = res.blocked_reason || ''
     st.target = res.targets?.[0] ?? null
+    if (!st.target && st.blockedReason) {
+      st.error = st.blockedReason
+      st.status = 'error'
+    }
   } catch {
     // ignore: runSpeedtest retries and surfaces the error
   }
@@ -264,6 +269,9 @@ function stopSpeedtest() {
   stAbort?.abort('stopped')
   stAbort = null
   st.running = false
+  st.mbps = 0
+  st.peakMbps = 0
+  st.status = 'idle'
 }
 </script>
 
@@ -311,7 +319,7 @@ function stopSpeedtest() {
 
           <dl class="pass-facts">
             <div><dt>有效期</dt><dd>{{ expiry.main }}<small v-if="expiry.sub">{{ expiry.sub }}</small></dd></div>
-            <div><dt>登录设备</dt><dd class="num">{{ me.session_count }}<small>{{ me.max_devices ? `最多 ${me.max_devices} 台` : '不限台数' }}</small></dd></div>
+            <div><dt>登录设备</dt><dd class="num">{{ me.sessions?.length || 0 }}<small>{{ me.max_devices ? `最多 ${me.max_devices} 台` : '不限台数' }}</small></dd></div>
             <div><dt>同时播放</dt><dd class="num">{{ me.active_streams || 0 }}<small>{{ me.max_concurrent_streams ? `最多 ${me.max_concurrent_streams} 路` : '不限路数' }}</small></dd></div>
             <div><dt>速率限制</dt><dd>{{ me.speed_limit ? `${me.speed_limit} Mbps` : '不限速' }}</dd></div>
           </dl>
@@ -346,7 +354,7 @@ function stopSpeedtest() {
 
         <template v-if="hasPersonalRoute">
 
-          <section v-if="me.servers?.filter(s => s.enabled).length >= 1" class="bento-section">
+          <section class="bento-section">
             <h2>服务器地址</h2>
             <p class="faint hint">也可以在 Emby 客户端里直接添加某个服的地址，用你的源站账号和密码登录。标“个人路由”的走你的固定路由、流量计入个人统计、直达该服不用换首选。</p>
             <ul class="servers">
@@ -357,7 +365,9 @@ function stopSpeedtest() {
                   <span class="mono">{{ server.route_address }}</span>
                   <UiButton variant="ghost" size="sm" icon aria-label="复制地址" @click="copy(server.route_address)"><Copy /></UiButton>
                 </div>
+                <div v-else class="faint">该服暂无可用地址，请联系分享人</div>
               </li>
+              <li v-if="!me.servers?.some(s => s.enabled)" class="faint">暂无可用服务器</li>
             </ul>
           </section>
         </template>
@@ -372,6 +382,7 @@ function stopSpeedtest() {
                 <span class="mono">{{ addr }}</span>
                 <UiButton variant="ghost" size="sm" icon aria-label="复制地址" @click="copy(addr)"><Copy /></UiButton>
               </div>
+              <div v-if="!server.addresses?.length" class="faint">该服暂无可用地址，请联系分享人</div>
             </li>
             <li v-if="!me.servers?.some(s => s.enabled)" class="faint">暂无可用服务器</li>
           </ul>
@@ -485,6 +496,7 @@ function stopSpeedtest() {
           <form v-if="pw.open" class="pw" @submit.prevent="changePassword">
             <UiField label="当前密码" for="me-cur"><input id="me-cur" v-model="pw.current" class="input" type="password" autocomplete="current-password" /></UiField>
             <UiField label="新密码" for="me-new" help="修改后所有设备需要用新密码重新登录。"><input id="me-new" v-model="pw.next" class="input" type="password" autocomplete="new-password" /></UiField>
+            <UiField label="确认新密码" for="me-confirm"><input id="me-confirm" v-model="pw.confirm" class="input" type="password" autocomplete="new-password" /></UiField>
             <p v-if="pw.error" class="err">{{ pw.error }}</p>
             <div class="pw-actions">
               <UiButton @click="pw.open = false">取消</UiButton>

@@ -12,7 +12,10 @@ describe('gaugeScaleMax', () => {
     expect(gaugeScaleMax(50)).toBe(100)
     expect(gaugeScaleMax(100)).toBe(200)
     expect(gaugeScaleMax(800)).toBe(1000)
-    expect(gaugeScaleMax(2000)).toBe(2000)
+    expect(gaugeScaleMax(2000)).toBe(5000)
+    expect(gaugeScaleMax(4000)).toBe(5000)
+    expect(gaugeScaleMax(4500)).toBe(10000)
+    expect(gaugeScaleMax(9000)).toBe(10000)
   })
 })
 
