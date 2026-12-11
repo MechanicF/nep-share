@@ -615,6 +615,15 @@ export interface SpeedtestDirectTarget {
   unavailable_reason?: string
 }
 
+// Share users only get the single node the ISP routing logic picked for
+// them, plus which ISP group it belongs to (and why it is blocked, if so).
+export interface SpeedtestDirectTargetsResponse {
+  targets: SpeedtestDirectTarget[]
+  isp_group?: string
+  isp_label?: string
+  blocked_reason?: string
+}
+
 export interface SpeedtestDirectReport {
   id: string
   node_id: number

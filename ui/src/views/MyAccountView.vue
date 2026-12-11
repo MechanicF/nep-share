@@ -4,6 +4,8 @@ import { Copy, LogOut, MessageSquareText, MonitorSmartphone, Moon, ShieldBan, Su
 import logo from '@/assets/logo.svg'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiField from '@/components/ui/UiField.vue'
+import SpeedGauge from '@/components/SpeedGauge.vue'
+import { gaugeScaleMax } from '@/utils/speedGauge'
 import { meApi, speedtestApi, type MyAccount, type ShareSession, type SpeedtestDirectTarget } from '@/api'
 import { logout, session } from '@/stores/session'
 import { confirm } from '@/stores/confirm'
@@ -53,6 +55,7 @@ async function load() {
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   load()
+  loadSpeedtestTarget()
   timer = setInterval(() => document.visibilityState === 'visible' && load(), 30000)
 })
 onBeforeUnmount(() => clearInterval(timer))
@@ -136,24 +139,45 @@ async function changePassword() {
   }
 }
 
-// 节点测速：复用管理员测速抽屉的 direct 模式（浏览器直连节点下载计时）。
-// 只测用户到节点的速度，不做节点到外网的服务端测速，也不做自定义目标。
+// 节点测速：只测 ISP 路由会实际用的那一个节点（后端 direct-targets 已按
+// 分享用户的 IP 选好），仪表盘实时显示下载速度。复用管理员测速抽屉的
+// direct 模式（浏览器直连节点下载计时），不做节点到外网的服务端测速。
 // 测速流量走 direct-stream/节点票据流，不进代理计费路径，不计入本期用量。
-interface SpeedtestRow {
-  target: SpeedtestDirectTarget
-  status: 'idle' | 'running' | 'done' | 'error' | 'skip'
-  mbps: number
-  ttfbMs: number
-  receivedBytes: number
-  note: string
-}
 const st = reactive({
   running: false,
   error: '',
-  rows: [] as SpeedtestRow[],
+  target: null as SpeedtestDirectTarget | null,
+  ispGroup: '',
+  ispLabel: '',
+  blockedReason: '',
+  mbps: 0,
+  peakMbps: 0,
+  ttfbMs: -1,
+  receivedBytes: 0,
+  status: 'idle' as 'idle' | 'running' | 'done' | 'error',
 })
 let stAbort: AbortController | null = null
 let stRunId = 0
+
+const gaugeMax = computed(() => gaugeScaleMax(st.peakMbps))
+const gaugeFooter = computed(() => {
+  if (st.status !== 'done' || st.ttfbMs < 0) return ''
+  return `TTFB ${st.ttfbMs}ms · 已拉取 ${formatBytes(st.receivedBytes)}`
+})
+
+// 预取一次测速目标，让仪表盘在开始前就显示将要测的节点名和运营商分组。
+// 失败时静默，点“开始测速”时会再取一次并报错。
+async function loadSpeedtestTarget() {
+  try {
+    const res = await speedtestApi.directTargets()
+    st.ispGroup = res.isp_group || ''
+    st.ispLabel = res.isp_label || ''
+    st.blockedReason = res.blocked_reason || ''
+    st.target = res.targets?.[0] ?? null
+  } catch {
+    // ignore: runSpeedtest retries and surfaces the error
+  }
+}
 
 function stTestable(target: SpeedtestDirectTarget): boolean {
   if (!target.online) return false
@@ -167,58 +191,64 @@ async function runSpeedtest() {
   const runId = ++stRunId
   st.running = true
   st.error = ''
-  st.rows = []
+  st.status = 'running'
+  st.mbps = 0
+  st.peakMbps = 0
+  st.ttfbMs = -1
+  st.receivedBytes = 0
   const masterCtrl = new AbortController()
   stAbort = masterCtrl
   try {
-    let targets: SpeedtestDirectTarget[] = []
+    // 重新取一次目标：ISP 路由可能变了，且首次预取可能失败过。
     try {
       const res = await speedtestApi.directTargets()
-      targets = res.targets || []
+      st.ispGroup = res.isp_group || ''
+      st.ispLabel = res.isp_label || ''
+      st.blockedReason = res.blocked_reason || ''
+      st.target = res.targets?.[0] ?? null
     } catch (err) {
       st.error = errorMessage(err, '加载测速节点失败')
+      st.status = 'error'
       return
     }
-    st.rows = targets.map(target => ({
-      target,
-      status: stTestable(target) ? 'idle' : 'skip',
-      mbps: 0,
-      ttfbMs: -1,
-      receivedBytes: 0,
-      note: !target.online
-        ? target.unavailable_reason || '节点离线'
-        : !stTestable(target)
-          ? '该节点为 HTTP，当前 HTTPS 页面无法直连测速'
-          : '待测',
-    }))
-    for (const row of st.rows) {
-      if (runId !== stRunId || masterCtrl.signal.aborted) break
-      if (row.status !== 'idle') continue
-      row.status = 'running'
-      row.note = '测速中...'
-      try {
-        const result = await measureDirectDownload(row.target.stream_url, {
-          credentials: row.target.is_master ? 'same-origin' : 'omit',
-          signal: masterCtrl.signal,
-          onProgress: (received, mbps) => {
-            row.receivedBytes = received
-            row.mbps = mbps
-          },
-        })
-        if (runId !== stRunId) break
-        row.mbps = result.mbps
-        row.ttfbMs = result.ttfbMs
-        row.receivedBytes = result.receivedBytes
-        row.status = 'done'
-        row.note = '已拉取 ' + formatBytes(result.receivedBytes)
-      } catch (err) {
-        if (runId !== stRunId || masterCtrl.signal.aborted) {
-          row.status = 'idle'
-          row.note = '已停止'
-        } else {
-          row.status = 'error'
-          row.note = errorMessage(err, '测速失败')
-        }
+    const target = st.target
+    if (!target) {
+      st.error = st.blockedReason || '当前没有可测速的节点'
+      st.status = 'error'
+      return
+    }
+    if (!target.online) {
+      st.error = target.unavailable_reason || '节点离线'
+      st.status = 'error'
+      return
+    }
+    if (!stTestable(target)) {
+      st.error = '该节点为 HTTP，当前 HTTPS 页面无法直连测速'
+      st.status = 'error'
+      return
+    }
+    try {
+      const result = await measureDirectDownload(target.stream_url, {
+        credentials: target.is_master ? 'same-origin' : 'omit',
+        signal: masterCtrl.signal,
+        onProgress: (received, mbps) => {
+          st.receivedBytes = received
+          st.mbps = mbps
+          if (mbps > st.peakMbps) st.peakMbps = mbps
+        },
+      })
+      if (runId !== stRunId) return
+      st.mbps = result.mbps
+      if (result.mbps > st.peakMbps) st.peakMbps = result.mbps
+      st.ttfbMs = result.ttfbMs
+      st.receivedBytes = result.receivedBytes
+      st.status = 'done'
+    } catch (err) {
+      if (runId !== stRunId || masterCtrl.signal.aborted) {
+        st.status = 'idle'
+      } else {
+        st.error = errorMessage(err, '测速失败')
+        st.status = 'error'
       }
     }
   } finally {
@@ -353,17 +383,19 @@ function stopSpeedtest() {
             <UiButton v-if="!st.running" variant="secondary" size="sm" @click="runSpeedtest">开始测速</UiButton>
             <UiButton v-else variant="secondary" size="sm" @click="stopSpeedtest">停止</UiButton>
           </div>
-          <p class="faint hint">测你到各个节点的速度（单线程下行），帮你判断卡顿是网络还是节点问题。测速流量不计入本期用量。</p>
+          <p class="faint hint">测你到当前节点的速度（单线程下行），帮你判断卡顿是网络还是节点问题。测速流量不计入本期用量。</p>
           <p v-if="st.error" class="err">{{ st.error }}</p>
-          <ul v-if="st.rows.length" class="speed-rows">
-            <li v-for="row in st.rows" :key="row.target.node_id">
-              <span class="name">{{ row.target.name }}<small v-if="row.target.is_master" class="tag good">主站</small></span>
-              <span v-if="row.status === 'done'" class="num">{{ row.mbps }} Mbps<small class="faint"> · TTFB {{ row.ttfbMs }}ms · {{ formatBytes(row.receivedBytes) }}</small></span>
-              <span v-else-if="row.status === 'running'" class="num">{{ row.mbps > 0 ? row.mbps + ' Mbps' : '测速中...' }}</span>
-              <span v-else class="faint">{{ row.note }}</span>
-            </li>
-          </ul>
-          <p v-else-if="!st.running" class="faint none">点“开始测速”测一下到各节点的速度。</p>
+          <SpeedGauge
+            v-if="st.target"
+            :value="st.mbps"
+            :max="gaugeMax"
+            :running="st.running"
+            :node-name="st.target.name"
+            :isp-label="st.ispLabel"
+            :status="st.status"
+            :footer="gaugeFooter"
+          />
+          <p v-else-if="!st.running && !st.error" class="faint none">点“开始测速”测一下到当前节点的速度。</p>
         </section>
 
         <section v-if="me.status === 'active' && me.danmaku_sources?.length" class="bento-section danmaku-section">
@@ -754,11 +786,6 @@ h2 { margin: 0; font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; }
 .server-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--good); font-weight: 500; }
 
 .servers, .devices { margin: 12px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
-.speed-rows { margin: 12px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
-.speed-rows li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 13px; border-radius: var(--radius-sm); background: var(--surface-2); font-size: 13.5px; }
-.speed-rows .name { font-size: 13px; font-weight: 600; color: var(--text); }
-.speed-rows .num { font-variant-numeric: tabular-nums; font-weight: 600; }
-.speed-rows .num small { font-weight: 400; }
 .servers li { padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-2); }
 .servers .name { font-size: 13px; font-weight: 600; color: var(--text); }
 .addr { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }

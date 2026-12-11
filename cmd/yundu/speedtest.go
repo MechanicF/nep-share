@@ -2847,6 +2847,20 @@ func (a *App) handleSpeedtestDirectTargets(w http.ResponseWriter, r *http.Reques
 		a.jsonErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	// A share-user session only sees the single node the ISP routing logic
+	// would pick for them (selectNodeForSessionDispatch), not the full
+	// list. Administrators keep the full list. Note the handler does NOT
+	// reject unauthenticated requests here: auth is enforced by
+	// shareOrAdminMiddleware in production, and direct handler calls
+	// (tests, internal use) without a session keep the old full-list
+	// behavior. Only a present share session (and no admin session)
+	// narrows the list.
+	isShare := false
+	if _, _, err := a.authenticatedSession(r); err != nil {
+		if _, err := a.shareSessionUser(r); err == nil {
+			isShare = true
+		}
+	}
 	type directTarget struct {
 		NodeID            int64  `json:"node_id"`
 		Name              string `json:"name"`
@@ -2878,6 +2892,26 @@ func (a *App) handleSpeedtestDirectTargets(w http.ResponseWriter, r *http.Reques
 	panelOrigin := sanitizeSpeedtestOrigin(r.Header.Get("Origin"))
 	if panelOrigin == "" && strings.TrimSpace(r.Host) != "" {
 		panelOrigin = sanitizeSpeedtestOrigin(panelScheme + "://" + strings.TrimSpace(r.Host))
+	}
+
+	// For a share user, force the node filter to the node the ISP routing
+	// logic would pick for them, so the list below contains exactly that
+	// one node (master when the decision is node 0). The /me request
+	// carries a share session cookie, not an Emby token, so there is no
+	// playback token hash for session stickiness; pass "" and the
+	// selection is purely ISP-rules based (ISP group from the client IP
+	// via ip2region, then the ordered isp_route_rules for that group,
+	// master as fallback).
+	var shareISPGroup, shareISPLabel, shareBlockedReason string
+	if isShare && a.pm != nil && a.pm.edges != nil {
+		decision := a.pm.edges.selectNodeForSessionDispatch(requestClientIP(r, a.trustedProxies), "")
+		shareISPGroup = decision.ISPGroup
+		shareISPLabel = decision.ISPLabel
+		if decision.Blocked {
+			shareBlockedReason = decision.NodeName
+		}
+		nodeFilter = decision.NodeID
+		hasNodeFilter = true
 	}
 
 	list := make([]directTarget, 0)
@@ -2953,7 +2987,15 @@ func (a *App) handleSpeedtestDirectTargets(w http.ResponseWriter, r *http.Reques
 		a.pm.edges.mu.RUnlock()
 	}
 
-	a.jsonOK(w, map[string]any{"targets": list})
+	resp := map[string]any{"targets": list}
+	if isShare {
+		resp["isp_group"] = shareISPGroup
+		resp["isp_label"] = shareISPLabel
+		if shareBlockedReason != "" {
+			resp["blocked_reason"] = shareBlockedReason
+		}
+	}
+	a.jsonOK(w, resp)
 }
 
 func (a *App) handleSpeedtestDirectReport(w http.ResponseWriter, r *http.Request) {

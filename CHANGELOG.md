@@ -1,5 +1,10 @@
 # 更新记录
 
+## v1.9.3-nep.26
+
+- /me 测速只测实际会用的节点：分享用户调 direct-targets 时后端按用户 IP 查 ip2region 定运营商分组，再走 isp_route_rules 的 ISP 路由（selectNodeForSessionDispatch）只返回实际会用的那一个节点（兜底主站）；管理员仍返回全部节点。响应新增 isp_group/isp_label/blocked_reason。
+- /me 测速改成 Speedtest 风格仪表盘：手写 SVG 270° 圆弧表盘 + 指针 + 中央大数字，下载时接 measureDirectDownload 的进度回调实时推速度，requestAnimationFrame 平滑；刻度按峰值自适应（5/10/25/50/100/200/500/1000/2000）；表盘显示选中节点名与运营商分组；保留开始/停止与“测速流量不计入本期用量”。
+
 ## v1.9.3-nep.25
 
 - 分享自助页（/me）新增节点测速：复用管理员 direct 测速，浏览器直连主站/边缘节点下载计时，显示各节点下行速度与 TTFB；测速流量不计入本期用量。direct-targets/direct-stream 接口接受分享用户会话，节点到外网的服务端测速与自定义目标仍仅限管理员。

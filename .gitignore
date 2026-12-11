@@ -46,3 +46,6 @@ __pycache__/
 
 # UI build tooling
 ui/node_modules/
+
+# Runtime marker written by the app/tests next to the DB; not source.
+panel-port

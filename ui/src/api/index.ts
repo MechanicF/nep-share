@@ -35,6 +35,7 @@ import type {
   SpeedtestCustomTargetInput,
   SpeedtestDirectReport,
   SpeedtestDirectTarget,
+  SpeedtestDirectTargetsResponse,
   SpeedtestJob,
   SpeedtestTargetsResponse,
 } from './types'
@@ -437,7 +438,7 @@ export const speedtestApi = {
   job: (jobId: string) => api.get<{ job: SpeedtestJob }>(`/api/speedtest/jobs/${encodeURIComponent(jobId)}`),
   cancel: (jobId: string) => api.post<{ canceled: boolean }>(`/api/speedtest/jobs/${encodeURIComponent(jobId)}/cancel`),
   directTargets: (nodeId?: number) =>
-    api.get<{ targets: SpeedtestDirectTarget[] }>(
+    api.get<SpeedtestDirectTargetsResponse>(
       nodeId !== undefined ? `/api/speedtest/direct-targets?node_id=${encodeURIComponent(String(nodeId))}` : '/api/speedtest/direct-targets',
     ),
   directReportPoll: (reportId: string) =>
