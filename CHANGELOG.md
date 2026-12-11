@@ -1,5 +1,11 @@
 # 更新记录
 
+## v1.9.3-nep.30
+
+- Go 1.26.11 → 1.26.12，修 govulncheck 报的 5 个标准库漏洞（GO-2026-7052/7051/7049/7039/7037，net/http、mime/multipart）；govulncheck 重新跑过，退出 0。
+- golang.org/x/net v0.62.0 → v0.64.0（其中两个漏洞要这个版本；x/crypto、x/sys、x/text 随之升到 v0.60.0/v0.50.0/v0.44.0）。
+- Dockerfile 构建镜像 golang:1.26.11-alpine → 1.26.12-alpine（digest 同步更新）。
+
 ## v1.9.3-nep.29
 
 - 修 PUT /api/share-users 全量替换毁掉 route_prefix：ShareUserInput 的 route_prefix/max_concurrent_streams 等值类型字段改成指针，未传保留旧值，显式传空才清空；/legacy/ 面板编辑与开关保存时补全 route_prefix/max_concurrent_streams；补回归测试（部分更新保留、显式清空生效）。
