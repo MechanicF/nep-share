@@ -10,6 +10,16 @@ import (
 	"strings"
 )
 
+func sanitizeCSVCell(value string) string {
+	if trimmed := strings.TrimLeft(value, " \t"); trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@':
+			return "'" + value
+		}
+	}
+	return value
+}
+
 type siteExportOptions struct {
 	IncludeAccounts  bool `json:"include_accounts"`
 	IncludePasswords bool `json:"include_passwords"`
@@ -74,6 +84,9 @@ func (a *App) exportSiteData(format, mode string, siteID int64, opts siteExportO
 					if opts.IncludePasswords {
 						row = append(row, account.Password, account.SecurityPassword)
 					}
+				}
+				for i, cell := range row {
+					row[i] = sanitizeCSVCell(cell)
 				}
 				if err := writer.Write(row); err != nil {
 					return nil, "", "", err

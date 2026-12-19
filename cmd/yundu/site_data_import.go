@@ -123,7 +123,11 @@ func parseSiteCSV(input string) ([]siteImportRecord, error) {
 		}
 		get := func(name string) string {
 			if i, ok := columns[name]; ok && i < len(row) {
-				return row[i]
+				v := row[i]
+				if strings.HasPrefix(v, "'") && len(v) > 1 && strings.ContainsRune("=+-@", rune(v[1])) {
+					return v[1:]
+				}
+				return v
 			}
 			return ""
 		}

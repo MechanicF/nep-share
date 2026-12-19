@@ -24,24 +24,25 @@ import (
 )
 
 const (
-	backupMagic              = "MRDBKP01"
-	backupFormatVersion      = 1
-	backupSaltBytes          = 16
-	backupMaxUploadBytes     = 256 << 20
-	backupMaxExpandedBytes   = 512 << 20
-	backupMaxFiles           = 8
-	backupMinPasswordBytes   = 6
-	backupMaxPasswordBytes   = 128
-	backupPendingSuffix      = ".restore-pending"
-	backupAppliedSuffix      = ".restore-applied"
-	backupRollbackSuffix     = ".restore-rollback"
-	backupDatabaseEntry      = "meridian.db"
-	backupManifestEntry      = "manifest.json"
-	backupTLSCertificate     = "tls/fullchain.pem"
-	backupTLSPrivateKey      = "tls/privkey.pem"
-	backupTLSEnabled         = "tls/enabled"
-	backupACMEAccount        = "tls/acme-account.pem"
-	backupACMEAccountStaging = "tls/acme-account-staging.pem"
+	backupMagic               = "MRDBKP01"
+	backupFormatVersion       = 1
+	backupSaltBytes           = 16
+	backupMaxUploadBytes      = 256 << 20
+	backupMaxExpandedBytes    = 512 << 20
+	backupMaxFiles            = 8
+	backupMinPasswordBytes    = 6
+	backupNewMinPasswordBytes = 12
+	backupMaxPasswordBytes    = 128
+	backupPendingSuffix       = ".restore-pending"
+	backupAppliedSuffix       = ".restore-applied"
+	backupRollbackSuffix      = ".restore-rollback"
+	backupDatabaseEntry       = "meridian.db"
+	backupManifestEntry       = "manifest.json"
+	backupTLSCertificate      = "tls/fullchain.pem"
+	backupTLSPrivateKey       = "tls/privkey.pem"
+	backupTLSEnabled          = "tls/enabled"
+	backupACMEAccount         = "tls/acme-account.pem"
+	backupACMEAccountStaging  = "tls/acme-account-staging.pem"
 )
 
 var backupAllowedEntries = map[string]int64{
@@ -123,12 +124,19 @@ func validateBackupPassword(password string) error {
 	return nil
 }
 
+func validateNewBackupPassword(password string) error {
+	if len(password) < backupNewMinPasswordBytes || len(password) > backupMaxPasswordBytes {
+		return fmt.Errorf("备份密码必须为 %d-%d 个字节", backupNewMinPasswordBytes, backupMaxPasswordBytes)
+	}
+	return nil
+}
+
 func backupKey(password string, salt []byte) ([]byte, error) {
 	return scrypt.Key([]byte(password), salt, 32768, 8, 1, 32)
 }
 
 func sealBackup(plain []byte, password string) ([]byte, error) {
-	if err := validateBackupPassword(password); err != nil {
+	if err := validateNewBackupPassword(password); err != nil {
 		return nil, err
 	}
 	salt := make([]byte, backupSaltBytes)
@@ -249,7 +257,7 @@ func addZipFile(writer *zip.Writer, name, path string) (bool, error) {
 }
 
 func (a *App) buildBackup(password string, includeTLS bool) ([]byte, error) {
-	if err := validateBackupPassword(password); err != nil {
+	if err := validateNewBackupPassword(password); err != nil {
 		return nil, err
 	}
 	snapshot, cleanup, err := a.databaseSnapshot()
@@ -257,6 +265,13 @@ func (a *App) buildBackup(password string, includeTLS bool) ([]byte, error) {
 		return nil, err
 	}
 	defer cleanup()
+	info, err := os.Stat(snapshot)
+	if err != nil {
+		return nil, fmt.Errorf("读取数据库快照失败: %w", err)
+	}
+	if info.Size() > backupMaxUploadBytes {
+		return nil, fmt.Errorf("数据库过大，无法整包备份")
+	}
 
 	var archive bytes.Buffer
 	zipWriter := zip.NewWriter(&archive)
@@ -292,15 +307,20 @@ func (a *App) buildBackup(password string, includeTLS bool) ([]byte, error) {
 		}
 	}
 	manifest := backupManifest{
-		Format:            "meridian-backup",
-		FormatVersion:     backupFormatVersion,
-		AppVersion:        appVersion,
-		CreatedAt:         time.Now().UTC().Format(time.RFC3339),
-		Files:             files,
-		IncludeTLS:        boolPointer(includeTLS),
-		JWTSecret:         base64.RawStdEncoding.EncodeToString(jwtSecret),
-		CredentialSecret:  base64.RawStdEncoding.EncodeToString(activeStoredCredentialSecret()),
-		UpstreamHeaderKey: base64.RawStdEncoding.EncodeToString(a.pm.upstreamHeaderKey),
+		Format:           "meridian-backup",
+		FormatVersion:    backupFormatVersion,
+		AppVersion:       appVersion,
+		CreatedAt:        time.Now().UTC().Format(time.RFC3339),
+		Files:            files,
+		IncludeTLS:       boolPointer(includeTLS),
+		JWTSecret:        base64.RawStdEncoding.EncodeToString(jwtSecret),
+		CredentialSecret: base64.RawStdEncoding.EncodeToString(activeStoredCredentialSecret()),
+		UpstreamHeaderKey: func() string {
+			if a.pm == nil {
+				return ""
+			}
+			return base64.RawStdEncoding.EncodeToString(a.pm.upstreamHeaderKey)
+		}(),
 	}
 	manifestData, err := json.Marshal(manifest) // #nosec G117 -- the manifest is immediately encrypted before it leaves the process.
 	if err != nil {

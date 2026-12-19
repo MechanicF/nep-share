@@ -95,7 +95,7 @@ const backup = ref({ password: '', confirm: '', includeTLS: false, busy: false }
 async function exportBackup() {
   const b = backup.value
   const size = new TextEncoder().encode(b.password).length
-  if (size < 6 || size > 128) return toast.error('备份密码需要 6–128 个字节')
+  if (size < 12 || size > 128) return toast.error('备份密码需要 12–128 个字节')
   if (b.password !== b.confirm) return toast.error('两次输入的备份密码不一致')
   b.busy = true
   try {
@@ -249,7 +249,7 @@ async function doRestore() {
             <h2>下载备份</h2>
             <p class="faint p">备份包含站点、源站账号、分享账号和所有设置，用你设的密码加密。忘记密码就无法恢复。</p>
             <div class="grid">
-              <UiField label="备份密码" for="bk-pw"><input id="bk-pw" v-model="backup.password" class="input" type="password" autocomplete="new-password" placeholder="至少 6 个字符" /></UiField>
+              <UiField label="备份密码" for="bk-pw"><input id="bk-pw" v-model="backup.password" class="input" type="password" autocomplete="new-password" placeholder="至少 12 个字符" /></UiField>
               <UiField label="确认密码" for="bk-pw2"><input id="bk-pw2" v-model="backup.confirm" class="input" type="password" autocomplete="new-password" /></UiField>
             </div>
             <UiSwitch v-model="backup.includeTLS" label="包含 TLS 证书与面板域名" description="恢复时会覆盖目标服务器的证书配置。" />
