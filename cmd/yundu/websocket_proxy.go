@@ -209,11 +209,11 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, target, primaryTarg
 	}
 	done := make(chan struct{}, 2)
 	go func() {
-		_, _ = io.Copy(&tunnelWriter{dst: upstreamConn, counter: &inst.bytesIn, cumulative: &inst.cumulativeBytesIn, meter: meter, inbound: true, quota: inst.quota, start: time.Now()}, clientBuf)
+		_, _ = io.Copy(&tunnelWriter{dst: upstreamConn, counter: &inst.bytesIn, cumulative: &inst.cumulativeBytesIn, meter: meter, inbound: true, quota: inst.quota, start: time.Now()}, idleDeadlineReader{conn: clientConn, reader: clientBuf, timeout: 10 * time.Minute})
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(&tunnelWriter{dst: clientConn, counter: &inst.bytesOut, cumulative: &inst.cumulativeBytesOut, meter: meter, bytesPerSec: speedLimitBytes, quota: inst.quota, start: time.Now()}, upstreamReader)
+		_, _ = io.Copy(&tunnelWriter{dst: clientConn, counter: &inst.bytesOut, cumulative: &inst.cumulativeBytesOut, meter: meter, bytesPerSec: speedLimitBytes, quota: inst.quota, start: time.Now()}, idleDeadlineReader{conn: upstreamConn, reader: upstreamReader, timeout: 10 * time.Minute})
 		done <- struct{}{}
 	}()
 	// The first closed direction must tear down its counterpart, then both copy
@@ -224,4 +224,15 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, target, primaryTarg
 	_ = clientConn.Close()
 	_ = upstreamConn.Close()
 	<-done
+}
+
+type idleDeadlineReader struct {
+	conn    net.Conn
+	reader  io.Reader
+	timeout time.Duration
+}
+
+func (r idleDeadlineReader) Read(p []byte) (int, error) {
+	_ = r.conn.SetReadDeadline(time.Now().Add(r.timeout))
+	return r.reader.Read(p)
 }

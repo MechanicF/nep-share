@@ -75,6 +75,36 @@ func shareRouteUserFromContext(ctx context.Context) (int64, bool) {
 	return userID, ok && userID > 0
 }
 
+func validForwardedHostValue(hostPort string) bool {
+	if hostPort == "" {
+		return false
+	}
+	if ip := net.ParseIP(hostPort); ip != nil {
+		return true
+	}
+	host := hostPort
+	if h, p, err := net.SplitHostPort(hostPort); err == nil {
+		if p == "" {
+			return false
+		}
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return true
+	}
+	for _, r := range host {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func applySiteForwardedHost(header http.Header, inbound *http.Request, site Site) {
 	header.Del("X-Forwarded-Host")
 	header.Del("X-Forwarded-Prefix")
@@ -83,7 +113,9 @@ func applySiteForwardedHost(header http.Header, inbound *http.Request, site Site
 	}
 	if prefix, _ := inbound.Context().Value(pathIngressContextKey{}).(string); prefix != "" {
 		if _, isShareRoute := shareRouteUserFromContext(inbound.Context()); isShareRoute || (ingressUsesPath(site.IngressMode) && prefix == site.PathPrefix) {
-			header.Set("X-Forwarded-Host", inbound.Host)
+			if validForwardedHostValue(inbound.Host) {
+				header.Set("X-Forwarded-Host", inbound.Host)
+			}
 			header.Set("X-Forwarded-Prefix", prefix)
 			return
 		}
@@ -105,7 +137,7 @@ func applySiteForwardedHost(header http.Header, inbound *http.Request, site Site
 // a panel session could otherwise ride along to a site listener on the same
 // host. Malformed Cookie input is dropped in full rather than risk retaining a
 // disguised management credential.
-func stripCookieByName(header http.Header, name string) {
+func stripCookieByName(header http.Header, names ...string) {
 	var rawValues []string
 	for key, values := range header {
 		if strings.EqualFold(key, "Cookie") {
@@ -124,7 +156,14 @@ func stripCookieByName(header http.Header, name string) {
 			return
 		}
 		for _, cookie := range cookies {
-			if cookie.Name != name {
+			strip := false
+			for _, name := range names {
+				if cookie.Name == name {
+					strip = true
+					break
+				}
+			}
+			if !strip {
 				kept = append(kept, cookie.String())
 			}
 		}
@@ -139,7 +178,7 @@ func prepareUpstreamHeaders(header http.Header, inbound *http.Request, policy UA
 }
 
 func prepareUpstreamHeadersWithClientIPMode(header http.Header, inbound *http.Request, policy UAHeaderPolicy, clientIPMode string, trustedProxies ...[]*net.IPNet) {
-	stripCookieByName(header, sessionCookieName)
+	stripCookieByName(header, sessionCookieName, shareSessionCookie)
 	setTrustedForwardingHeaders(header, inbound, trustedProxies...)
 	applyClientIPMode(header, clientIPMode)
 	applyUAHeaderPolicy(header, policy)
@@ -200,7 +239,7 @@ func stripPanelSessionSetCookies(header http.Header) {
 	header.Del("Set-Cookie")
 	for _, value := range values {
 		cookie, err := http.ParseSetCookie(value)
-		if err != nil || cookie.Name == sessionCookieName {
+		if err != nil || cookie.Name == sessionCookieName || cookie.Name == shareSessionCookie {
 			continue
 		}
 		header.Add("Set-Cookie", value)

@@ -468,6 +468,9 @@ func manualHandledRedirectStatus(status int) bool {
 }
 
 func (t *redirectFollowTransport) roundTripLegacy(req *http.Request, resp *http.Response) (*http.Response, error) {
+	if resp == nil {
+		return nil, fmt.Errorf("legacy redirect: nil response")
+	}
 	if !isManualRedirectEligibleRequest(req) {
 		return resp, nil
 	}
@@ -499,7 +502,9 @@ func (t *redirectFollowTransport) roundTripLegacy(req *http.Request, resp *http.
 			}
 		}
 		redirectStatus := resp.StatusCode
-		resp.Body.Close()
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		// #nosec G704 -- the redirect authority must match an administrator-configured playback authority.
 		newReq, err := http.NewRequestWithContext(req.Context(), req.Method, locURL.String(), nil)
 		if err != nil {
@@ -520,6 +525,9 @@ func (t *redirectFollowTransport) roundTripLegacy(req *http.Request, resp *http.
 		if err != nil {
 			return nil, err
 		}
+		if resp == nil {
+			return nil, fmt.Errorf("legacy redirect: nil response")
+		}
 		visited[key] = struct{}{}
 		t.observeWithStatus(dynamicObservationDecisionAllowed, dynamicObservationReasonRedirectAllowed, dynamicCanonicalAuthority(locURL), redirectStatus)
 		req = newReq
@@ -528,7 +536,7 @@ func (t *redirectFollowTransport) roundTripLegacy(req *http.Request, resp *http.
 }
 
 func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http.Response) (result *http.Response, resultErr error) {
-	if t.dynamicPolicy.profile == dynamicProfileExtreme && resp != nil && dynamicHandledRedirectStatus(resp.StatusCode, t.dynamicPolicy.profile) {
+	if resp != nil && dynamicHandledRedirectStatus(resp.StatusCode, t.dynamicPolicy.profile) {
 		timeout := t.redirectTimeout
 		if timeout <= 0 {
 			timeout = dynamicRedirectChainTimeout
@@ -584,6 +592,17 @@ func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http
 	closeResponse := func() {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
+		}
+		if currentTransport != nil {
+			currentTransport.CloseIdleConnections()
+			currentTransport = nil
+		}
+	}
+	releaseChainResources := func() {
+		lease.rollback()
+		if streamRelease != nil {
+			streamRelease()
+			streamRelease = nil
 		}
 		if currentTransport != nil {
 			currentTransport.CloseIdleConnections()
@@ -707,11 +726,20 @@ func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http
 		manualAuthority := redirectHostKey(locationURL)
 		sameAuthority := sameRedirectAuthority(req.URL, locationURL)
 		unknownAuthority := !sameAuthority && !t.configuredAuthorities[manualAuthority]
+		selfTargetDenied := false
+		if selfTargets != nil {
+			if normalizedHost, _, normalizeErr := normalizeDynamicHost(locationURL.Hostname()); normalizeErr == nil {
+				_, selfTargetDenied = selfTargets.deniedHosts[normalizedHost]
+			} else {
+				selfTargetDenied = true
+			}
+		}
 		directMainVideo := t.mainVideoDirect && (mainVideoDirectFallbackTarget(req.Context()) != nil || isMainVideoStreamRequest(req))
-		if directMainVideo && !unknownAuthority && locationURL.User == nil && (locationURL.Scheme == "http" || locationURL.Scheme == "https") {
+		if !selfTargetDenied && directMainVideo && !unknownAuthority && locationURL.User == nil && (locationURL.Scheme == "http" || locationURL.Scheme == "https") {
 			if tracker := backendAddressTrackerFromContext(req.Context()); tracker != nil {
 				tracker.SetURL(locationURL)
 			}
+			releaseChainResources()
 			return replaceResponseWithMainVideoRedirect(resp, locationURL), nil
 		}
 		if !dynamicActive && sameAuthority {
@@ -760,6 +788,7 @@ func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http
 
 		if !dynamicActive && !unknownAuthority {
 			if t.disableLegacyRedirects || !t.playbackHosts[manualAuthority] || t.dynamicPolicy.profile != dynamicProfileExtreme && redirectsFollowed >= manualRedirectMaxHops {
+				releaseChainResources()
 				return resp, nil
 			}
 			key := dynamicRedirectURLKey(locationURL)
@@ -838,6 +867,7 @@ func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http
 				tracker.SetURL(normalized)
 			}
 			t.observe(dynamicObservationDecisionAllowed, dynamicObservationReasonRedirectAllowed, authority)
+			releaseChainResources()
 			return replaceResponseWithMainVideoRedirect(resp, normalized), nil
 		}
 		if t.followUnknownRedirects && (t.boundManifestTransportFactory != nil || chainStartedAsImage || shouldInternallyFollowDynamicRedirect(req)) {
@@ -952,6 +982,7 @@ func (t *redirectFollowTransport) roundTripDynamic(req *http.Request, resp *http
 			resp.Header.Set("Location", route)
 			t.observe(dynamicObservationDecisionAllowed, dynamicObservationReasonRedirectAllowed, authority)
 			markDynamicResponse(resp, nil, expectedStructuredSource)
+			releaseChainResources()
 			return resp, nil
 		}
 		if reasonCode := t.dynamicPolicy.validateTarget(req.URL, normalized, selfTargets); reasonCode != "" {
@@ -1059,12 +1090,14 @@ func (t *redirectFollowTransport) RoundTrip(req *http.Request) (*http.Response, 
 			return newMainVideoDirectFallbackResponse(req, directFallback), nil
 		}
 		if t.database != nil && req != nil && req.URL != nil && t.dynamicPolicy.configured {
-			authority := dynamicCanonicalAuthority(req.URL)
-			t.database.EnqueueDynamicObservation(dynamicObservationEvent{
-				SiteID: t.siteID, CanonicalAuthority: authority, Source: dynamicObservationSourceRedirect,
-				TargetKind: dynamicObservationTargetSameAuthority, Decision: dynamicObservationDecisionDenied,
-				ReasonCode: dynamicObservationReasonResponseFailure, RedirectStatus: 0,
-			})
+			if !errors.Is(err, context.Canceled) && req.Context().Err() != context.Canceled {
+				authority := dynamicCanonicalAuthority(req.URL)
+				t.database.EnqueueDynamicObservation(dynamicObservationEvent{
+					SiteID: t.siteID, CanonicalAuthority: authority, Source: dynamicObservationSourceRedirect,
+					TargetKind: dynamicObservationTargetSameAuthority, Decision: dynamicObservationDecisionDenied,
+					ReasonCode: dynamicObservationReasonResponseFailure, RedirectStatus: 0,
+				})
+			}
 		}
 		return nil, err
 	}
@@ -1111,7 +1144,10 @@ func (t *redirectFollowTransport) RoundTrip(req *http.Request) (*http.Response, 
 		return replaceResponseWithMainVideoDirectTarget(resp, directFallback), nil
 	}
 	eligible, _ := req.Context().Value(dynamicRequestEligibleContextKey{}).(bool)
-	if (req.Method != http.MethodGet && req.Method != http.MethodHead) && len(t.playbackHosts) > 0 {
+	// Non-GET/HEAD redirects are only followed under the Extreme profile,
+	// which has explicit body-replay protections; other profiles return the
+	// redirect to the client instead of replaying the body cross-authority.
+	if req.Method != http.MethodGet && req.Method != http.MethodHead && (t.dynamicPolicy.profile != dynamicProfileExtreme || len(t.playbackHosts) > 0) {
 		return resp, nil
 	}
 	manualAllowed := len(t.playbackHosts) > 0 && (!eligible || !t.dynamicPolicy.configured || !t.dynamicPolicy.sourceEnabled(dynamicDiscoverySourceRedirect))

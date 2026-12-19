@@ -118,17 +118,55 @@ func joinURLPath(base, request *url.URL) (joinedPath, joinedRawPath string) {
 	}
 }
 
+func mergeUpstreamRawQuery(baseQuery, clientQuery string) string {
+	if baseQuery == "" {
+		return clientQuery
+	}
+	if clientQuery == "" {
+		return baseQuery
+	}
+	baseKeys := make(map[string]struct{})
+	for _, segment := range strings.Split(baseQuery, "&") {
+		if segment == "" {
+			continue
+		}
+		key := segment
+		if idx := strings.IndexByte(segment, '='); idx >= 0 {
+			key = segment[:idx]
+		}
+		if unescaped, err := url.QueryUnescape(key); err == nil {
+			key = unescaped
+		}
+		baseKeys[key] = struct{}{}
+	}
+	kept := make([]string, 0, strings.Count(clientQuery, "&")+1)
+	for _, segment := range strings.Split(clientQuery, "&") {
+		if segment == "" {
+			continue
+		}
+		key := segment
+		if idx := strings.IndexByte(segment, '='); idx >= 0 {
+			key = segment[:idx]
+		}
+		if unescaped, err := url.QueryUnescape(key); err == nil {
+			key = unescaped
+		}
+		if _, exists := baseKeys[key]; exists {
+			continue
+		}
+		kept = append(kept, segment)
+	}
+	if len(kept) == 0 {
+		return baseQuery
+	}
+	return baseQuery + "&" + strings.Join(kept, "&")
+}
+
 func applyUpstreamURL(requestURL, upstream *url.URL) {
 	requestURL.Scheme = upstream.Scheme
 	requestURL.Host = upstream.Host
 	requestURL.Path, requestURL.RawPath = joinURLPath(upstream, requestURL)
-	switch {
-	case upstream.RawQuery == "":
-	case requestURL.RawQuery == "":
-		requestURL.RawQuery = upstream.RawQuery
-	default:
-		requestURL.RawQuery = upstream.RawQuery + "&" + requestURL.RawQuery
-	}
+	requestURL.RawQuery = mergeUpstreamRawQuery(upstream.RawQuery, requestURL.RawQuery)
 }
 
 func normalizePublicHost(value string) (string, error) {
@@ -218,7 +256,17 @@ func routeSiteSelector(site Site) string {
 	if prefix := strings.Trim(strings.TrimSpace(site.PathPrefix), "/"); prefix != "" {
 		return strings.ToLower(prefix)
 	}
-	return strings.ToLower(strings.TrimSpace(site.Name))
+	name := strings.ToLower(strings.TrimSpace(site.Name))
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '~' || r == '-' {
+			continue
+		}
+		return ""
+	}
+	if strings.Contains(name, "..") {
+		return ""
+	}
+	return name
 }
 
 func ingressPathMatches(requestPath, prefix string) bool {
@@ -628,8 +676,13 @@ func requestPublicHost(hostport string) string {
 
 func validateSiteSettings(name string, listenPort int, targetURL, playbackTargetURL, playbackMode string, streamHosts []string, uaMode, customUserAgent, customClient, customVersion string, quota int64, speedLimit int) error {
 	name = strings.TrimSpace(name)
-	if name == "" || len(name) > 100 || strings.ContainsAny(name, "\r\n") {
-		return fmt.Errorf("name must be 1-100 characters without line breaks")
+	if name == "" || len(name) > 100 {
+		return fmt.Errorf("name must be 1-100 characters")
+	}
+	for _, r := range name {
+		if r == '/' || r == '\\' || r == ':' || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return fmt.Errorf("name contains forbidden characters")
+		}
 	}
 	if listenPort < 1 || listenPort > 65535 {
 		return fmt.Errorf("listen_port must be between 1 and 65535")

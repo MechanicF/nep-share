@@ -192,7 +192,7 @@ func cacheCredentialDigest(key [sha256.Size]byte, credentialQuery string, header
 	mac := hmac.New(sha256.New, key[:])
 	writeCacheIdentityField(mac, credentialQuery)
 	effective := header.Clone()
-	stripCookieByName(effective, sessionCookieName)
+	stripCookieByName(effective, sessionCookieName, shareSessionCookie)
 	for _, name := range []string{"Authorization", "Cookie", "Proxy-Authorization", "X-Api-Key", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token"} {
 		values, ok := cacheHeaderValues(effective, name)
 		if !ok {

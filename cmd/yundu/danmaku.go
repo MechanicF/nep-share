@@ -625,12 +625,7 @@ func buildDanmakuUpstreamURL(baseRaw, restPath, rawQuery string) (string, error)
 		u.Path = singleJoiningSlash(base.Path, restPath)
 		u.RawPath = ""
 	}
-	switch {
-	case base.RawQuery != "" && rawQuery != "":
-		u.RawQuery = base.RawQuery + "&" + rawQuery
-	case rawQuery != "":
-		u.RawQuery = rawQuery
-	}
+	u.RawQuery = mergeUpstreamRawQuery(base.RawQuery, rawQuery)
 	return u.String(), nil
 }
 

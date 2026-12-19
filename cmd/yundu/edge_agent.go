@@ -1473,7 +1473,7 @@ func resolveAgentTicketURL(rawBase, subPath, clientQuery string) (*url.URL, erro
 		if base.RawQuery == "" {
 			base.RawQuery = clientQuery
 		} else if base.RawQuery != clientQuery {
-			base.RawQuery = base.RawQuery + "&" + clientQuery
+			base.RawQuery = mergeUpstreamRawQuery(base.RawQuery, clientQuery)
 		}
 	}
 	return base, nil
