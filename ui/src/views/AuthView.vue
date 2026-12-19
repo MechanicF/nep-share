@@ -60,7 +60,7 @@ async function submit() {
   if (!username) return (error.value = '请填写用户名')
   if (isSetup.value) {
     if (utf8Length(username) > 64) return (error.value = '用户名不能超过 64 字节')
-    if ([...form.password].length < 6 || utf8Length(form.password) > 72) return (error.value = '密码至少 6 个字符，且不超过 72 字节')
+    if ([...form.password].length < 10 || utf8Length(form.password) > 72) return (error.value = '密码至少 10 个字符，且不超过 72 字节')
     if (form.password !== form.confirm) return (error.value = '两次输入的密码不一致')
     if (!form.token.trim()) return (error.value = '请填写初始化令牌')
   } else if (!form.password) {
@@ -112,7 +112,7 @@ async function submit() {
         <UiField label="用户名" for="auth-user" :help="isSetup ? '1–64 字节，只能有一个管理员。' : registerMode ? 'Emby 客户端和自助页通用，不含空格。' : ''">
           <input id="auth-user" v-model="form.username" class="input" autocomplete="username" autocapitalize="none" spellcheck="false" :autofocus="!registerMode" />
         </UiField>
-        <UiField label="密码" for="auth-pass" :help="isSetup ? '至少 6 个字符。' : registerMode ? '至少 4 个字符。' : ''">
+        <UiField label="密码" for="auth-pass" :help="isSetup ? '至少 10 个字符。' : registerMode ? '至少 4 个字符。' : ''">
           <div class="secret">
             <input
               id="auth-pass"

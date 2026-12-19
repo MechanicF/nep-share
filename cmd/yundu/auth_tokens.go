@@ -57,16 +57,25 @@ func resolveJWTSecret(value string) ([]byte, bool, error) {
 
 func generateToken(userID int64, username string) (string, error) {
 	header := jwtHeaderEncoded
+	// A random jti makes each issued token unique so logout can revoke the
+	// presented token (denylist by hash) without invalidating other devices
+	// that signed in within the same second.
+	jti := make([]byte, 16)
+	if _, err := rand.Read(jti); err != nil {
+		return "", err
+	}
 	payload, err := json.Marshal(struct {
 		Sub  int64  `json:"sub"`
 		Name string `json:"name"`
 		Exp  int64  `json:"exp"`
 		Ver  uint64 `json:"ver"`
+		JTI  string `json:"jti"`
 	}{
 		Sub:  userID,
 		Name: username,
 		Exp:  time.Now().Add(72 * time.Hour).Unix(),
 		Ver:  sessionGeneration.Load(),
+		JTI:  base64url(jti),
 	})
 	if err != nil {
 		return "", err

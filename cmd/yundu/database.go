@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -110,6 +112,37 @@ func (d *DB) InvalidateAllSessions() error {
 	}
 	setSessionGeneration(epoch)
 	return nil
+}
+
+func (d *DB) RevokeAdminSessionToken(token string) error {
+	if token == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(token))
+	hash := hex.EncodeToString(sum[:])
+	now := time.Now()
+	if _, err := d.db.Exec(`DELETE FROM revoked_admin_sessions WHERE expires_at <= ?`, now.Unix()); err != nil {
+		return err
+	}
+	expiresAt := now.Add(72 * time.Hour).Unix()
+	if _, err := d.db.Exec(`INSERT OR REPLACE INTO revoked_admin_sessions(token_hash, expires_at) VALUES(?, ?)`, hash, expiresAt); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (d *DB) IsAdminSessionTokenRevoked(token string) (bool, error) {
+	if token == "" {
+		return false, nil
+	}
+	sum := sha256.Sum256([]byte(token))
+	hash := hex.EncodeToString(sum[:])
+	var exists int
+	err := d.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM revoked_admin_sessions WHERE token_hash = ? AND expires_at > ?)`, hash, time.Now().Unix()).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists == 1, nil
 }
 
 // warnUnenforcedFileModes keeps the platform warning to one line per process

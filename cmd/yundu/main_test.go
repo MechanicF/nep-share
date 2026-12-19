@@ -1856,6 +1856,10 @@ func TestLogoutDoesNotInvalidateOtherDeviceSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generateToken: %v", err)
 	}
+	otherToken, err := generateToken(1, "admin")
+	if err != nil {
+		t.Fatalf("generateToken other: %v", err)
+	}
 	before, err := app.db.SessionEpoch()
 	if err != nil {
 		t.Fatalf("SessionEpoch before logout: %v", err)
@@ -1876,8 +1880,13 @@ func TestLogoutDoesNotInvalidateOtherDeviceSessions(t *testing.T) {
 	if after != before {
 		t.Fatalf("logout changed session epoch from %d to %d", before, after)
 	}
-	if _, _, err := app.authenticatedSession(req); err != nil {
-		t.Fatalf("logout invalidated the still-present other-device token: %v", err)
+	if _, _, err := app.authenticatedSession(req); err == nil {
+		t.Fatal("logout did not revoke the presented token")
+	}
+	otherReq := httptest.NewRequest(http.MethodGet, "https://panel.example/api/account", nil)
+	otherReq.AddCookie(&http.Cookie{Name: sessionCookieName, Value: otherToken})
+	if _, _, err := app.authenticatedSession(otherReq); err != nil {
+		t.Fatalf("logout invalidated the other-device token: %v", err)
 	}
 }
 
@@ -2263,7 +2272,7 @@ func TestSessionIdentityIgnoresInvalidSameNameCookieShadow(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "https://panel.example.com/api/dashboard", nil)
 	req.Header.Set("Cookie", sessionCookieName+"=attacker-shadow; "+sessionCookieName+"="+token)
-	userID, username, err := sessionIdentity(req)
+	userID, username, _, err := sessionIdentity(req)
 	if err != nil || userID != 7 || username != "admin" {
 		t.Fatalf("sessionIdentity shadow handling=(%d, %q, %v)", userID, username, err)
 	}
@@ -2481,8 +2490,11 @@ func TestHandleAuthCheckExposesConfiguredSingleAdminMode(t *testing.T) {
 	if got := mustStringValue(t, body, "mode"); got != "single_admin" {
 		t.Fatalf("mode = %q, want single_admin", got)
 	}
-	if got := mustBoolValue(t, body, "jwt_secret_ephemeral"); got {
-		t.Fatalf("jwt_secret_ephemeral = %v, want false", got)
+	if _, present := body["jwt_secret_ephemeral"]; present {
+		t.Fatal("jwt_secret_ephemeral exposed to anonymous caller after setup")
+	}
+	if _, present := body["app_version"]; present {
+		t.Fatal("app_version exposed to anonymous caller")
 	}
 }
 

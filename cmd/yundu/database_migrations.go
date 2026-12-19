@@ -289,6 +289,10 @@ func (d *DB) migrateOnce() error {
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
 	INSERT OR IGNORE INTO system_settings (id) VALUES (1);
+	CREATE TABLE IF NOT EXISTS revoked_admin_sessions (
+		token_hash TEXT PRIMARY KEY,
+		expires_at INTEGER NOT NULL
+	);
 	CREATE TABLE IF NOT EXISTS site_icons (
 		site_id INTEGER PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
 		custom_data BLOB,

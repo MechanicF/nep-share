@@ -72,7 +72,17 @@ func (l *loginRateLimiter) evictLeastRecentlySeen() {
 	}
 }
 
+func normalizeLoginClientKey(client string) string {
+	if ip := net.ParseIP(client); ip != nil && ip.To4() == nil {
+		masked := make(net.IP, 16)
+		copy(masked, ip.To16()[:8])
+		return masked.String()
+	}
+	return client
+}
+
 func (l *loginRateLimiter) allow(client string, now time.Time) (bool, time.Duration) {
+	client = normalizeLoginClientKey(client)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.pruneExpired(now)
@@ -90,6 +100,7 @@ func (l *loginRateLimiter) allow(client string, now time.Time) (bool, time.Durat
 }
 
 func (l *loginRateLimiter) recordFailure(client string, now time.Time) (bool, time.Duration) {
+	client = normalizeLoginClientKey(client)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.pruneExpired(now)
@@ -103,7 +114,15 @@ func (l *loginRateLimiter) recordFailure(client string, now time.Time) (bool, ti
 	attempt.failures++
 	attempt.lastSeen = now
 	if attempt.failures >= maxLoginFailures {
-		attempt.blockedUntil = now.Add(loginLockoutDuration)
+		shift := attempt.failures - maxLoginFailures
+		if shift > 5 {
+			shift = 5
+		}
+		lockout := loginLockoutDuration << shift
+		if lockout > 30*time.Minute {
+			lockout = 30 * time.Minute
+		}
+		attempt.blockedUntil = now.Add(lockout)
 	}
 	l.attempts[client] = attempt
 	if now.Before(attempt.blockedUntil) {
@@ -113,6 +132,7 @@ func (l *loginRateLimiter) recordFailure(client string, now time.Time) (bool, ti
 }
 
 func (l *loginRateLimiter) reset(client string) {
+	client = normalizeLoginClientKey(client)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.attempts, client)
@@ -359,7 +379,7 @@ func (a *App) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func sessionIdentity(r *http.Request) (int64, string, error) {
+func sessionIdentity(r *http.Request) (int64, string, string, error) {
 	for _, cookie := range r.Cookies() {
 		if cookie.Name != sessionCookieName || cookie.Value == "" {
 			continue
@@ -370,19 +390,23 @@ func sessionIdentity(r *http.Request) (int64, string, error) {
 			// origin managed to prepend an invalid same-name cookie. The attacker
 			// cannot forge a second valid token, so this avoids cookie-shadowing
 			// logout/DoS without weakening authentication.
-			return userID, username, nil
+			return userID, username, cookie.Value, nil
 		}
 	}
-	return 0, "", errors.New("missing or invalid session")
+	return 0, "", "", errors.New("missing or invalid session")
 }
 
 func (a *App) authenticatedSession(r *http.Request) (int64, string, error) {
-	userID, username, err := sessionIdentity(r)
+	userID, username, token, err := sessionIdentity(r)
 	if err != nil {
 		return 0, "", err
 	}
 	if a == nil || a.db == nil {
 		return 0, "", errors.New("session database unavailable")
+	}
+	revoked, err := a.db.IsAdminSessionTokenRevoked(token)
+	if err != nil || revoked {
+		return 0, "", errors.New("session identity no longer valid")
 	}
 	account, err := a.db.AdminAccountByID(userID)
 	if err != nil || account.Username != username {
@@ -425,10 +449,18 @@ func (a *App) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 func (a *App) shareOrAdminMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, _, err := a.authenticatedSession(r); err == nil {
+			if stateChangingMethod(r.Method) && !requestHasSameOrigin(r) {
+				a.jsonErr(w, http.StatusForbidden, "same-origin request required")
+				return
+			}
 			next(w, r)
 			return
 		}
 		if _, err := a.shareSessionUser(r); err == nil {
+			if stateChangingMethod(r.Method) && !requestHasSameOrigin(r) {
+				a.jsonErr(w, http.StatusForbidden, "same-origin request required")
+				return
+			}
 			next(w, r)
 			return
 		}
@@ -469,7 +501,7 @@ func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Username = strings.TrimSpace(req.Username)
 	if validateAdminUsername(req.Username) != nil || validateAdminPassword(req.Password) != nil {
-		a.jsonErr(w, http.StatusBadRequest, "username must be 1-64 bytes; password must contain at least 6 characters and at most 72 bytes")
+		a.jsonErr(w, http.StatusBadRequest, "username must be 1-64 bytes; password must contain at least 10 characters and at most 72 bytes")
 		return
 	}
 	if a.setupToken == "" || !setupTokenMatches(a.setupToken, req.SetupToken) {
@@ -530,8 +562,22 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := strings.TrimSpace(req.Username)
+	acctKey := "acct:" + strings.ToLower(username)
+	if allowed, retryAfter := a.limiter().allow(acctKey, time.Now()); !allowed {
+		a.authRateLimitErr(w, "too many login attempts; try again later", retryAfter)
+		return
+	}
+	recordFailure := func() (bool, time.Duration) {
+		now := time.Now()
+		blockedClient, retryAfterClient := a.limiter().recordFailure(client, now)
+		blockedAcct, retryAfterAcct := a.limiter().recordFailure(acctKey, now)
+		if blockedAcct && (!blockedClient || retryAfterAcct > retryAfterClient) {
+			return true, retryAfterAcct
+		}
+		return blockedClient, retryAfterClient
+	}
 	if username == "" || len(username) > 64 || req.Password == "" || len(req.Password) > 72 {
-		if blocked, retryAfter := a.limiter().recordFailure(client, time.Now()); blocked {
+		if blocked, retryAfter := recordFailure(); blocked {
 			a.authRateLimitErr(w, "too many login attempts; try again later", retryAfter)
 			return
 		}
@@ -540,7 +586,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := a.db.VerifyUser(username, req.Password)
 	if err != nil {
-		blocked, retryAfter := a.limiter().recordFailure(client, time.Now())
+		blocked, retryAfter := recordFailure()
 		if errors.Is(err, errInvalidCredentials) {
 			if blocked {
 				a.authRateLimitErr(w, "too many login attempts; try again later", retryAfter)
@@ -557,6 +603,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.limiter().reset(client)
+	a.limiter().reset(acctKey)
 	token, err := generateToken(id, username)
 	if err != nil {
 		a.jsonErr(w, 500, err.Error())
@@ -574,6 +621,13 @@ func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if a != nil && a.db != nil {
+		if _, _, token, err := sessionIdentity(r); err == nil && token != "" {
+			if err := a.db.RevokeAdminSessionToken(token); err != nil {
+				log.Printf("revoke admin session token: %v", err)
+			}
+		}
+	}
 	a.clearSessionCookie(w, r)
 	a.jsonOK(w, map[string]bool{"logged_out": true})
 }
@@ -599,15 +653,22 @@ func (a *App) handleAuthCheck(w http.ResponseWriter, r *http.Request) {
 			username = sessionUsername
 		}
 	}
-	a.jsonOK(w, map[string]interface{}{
+	resp := map[string]interface{}{
 		"needs_setup":          needsSetup,
 		"mode":                 "single_admin",
-		"jwt_secret_ephemeral": jwtSecretEphemeral,
 		"setup_token_required": needsSetup,
 		"authenticated":        authenticated,
 		"username":             username,
-		"app_version":          appVersion,
-	})
+	}
+	if authenticated {
+		resp["app_version"] = appVersion
+	}
+	// The ephemeral-secret warning is only useful before setup completes
+	// (operator is present); after setup it would just aid fingerprinting.
+	if authenticated || needsSetup {
+		resp["jwt_secret_ephemeral"] = jwtSecretEphemeral
+	}
+	a.jsonOK(w, resp)
 }
 
 // GET/PUT /api/account
@@ -628,6 +689,12 @@ func (a *App) handleAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		a.jsonOK(w, account)
 	case http.MethodPut:
+		client := requestClientKey(r, a.trustedProxies)
+		key := "acct-update:" + client
+		if allowed, retryAfter := a.limiter().allow(key, time.Now()); !allowed {
+			a.authRateLimitErr(w, "too many account update attempts; try again later", retryAfter)
+			return
+		}
 		var req struct {
 			Username        string `json:"username"`
 			CurrentPassword string `json:"current_password"` // #nosec G117 -- request-only credential DTO; the value is never serialized or stored in plaintext.
@@ -641,6 +708,10 @@ func (a *App) handleAccount(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			switch {
 			case errors.Is(err, errInvalidCredentials):
+				if blocked, retryAfter := a.limiter().recordFailure(key, time.Now()); blocked {
+					a.authRateLimitErr(w, "too many account update attempts; try again later", retryAfter)
+					return
+				}
 				a.jsonErr(w, http.StatusForbidden, "current password is incorrect")
 			case errors.Is(err, errInvalidAdminUsername), errors.Is(err, errInvalidAdminPassword), errors.Is(err, errNoAccountChanges), errors.Is(err, errAdminUsernameConflictsShare):
 				a.jsonErr(w, http.StatusBadRequest, err.Error())
@@ -649,6 +720,7 @@ func (a *App) handleAccount(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		a.limiter().reset(key)
 		token, err := generateToken(userID, account.Username)
 		if err != nil {
 			a.jsonErr(w, http.StatusInternalServerError, "unable to refresh session")

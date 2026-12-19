@@ -54,7 +54,7 @@ const bytes = (v: string) => new TextEncoder().encode(v).length
 const TRANSLATE: Record<string, string> = {
   'current password is incorrect': '当前密码不正确',
   'username must be 1-64 characters': '用户名需要 1–64 个字符',
-  'password must contain at least 6 characters and at most 72 bytes': '新密码至少 6 个字符，且不超过 72 字节',
+  'password must contain at least 6 characters and at most 72 bytes': '新密码至少 10 个字符，且不超过 72 字节',
   'no account changes requested': '用户名和密码都没有修改',
 }
 
@@ -63,7 +63,7 @@ async function save() {
   const username = form.username.trim()
   if (!username) return (error.value = '请填写用户名')
   if (!form.current) return (error.value = '请输入当前密码')
-  if (form.next && ([...form.next].length < 6 || bytes(form.next) > 72)) return (error.value = '新密码至少 6 个字符，且不超过 72 字节')
+  if (form.next && ([...form.next].length < 10 || bytes(form.next) > 72)) return (error.value = '新密码至少 10 个字符，且不超过 72 字节')
   if (form.next !== form.confirm) return (error.value = '两次输入的新密码不一致')
   saving.value = true
   try {

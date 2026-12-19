@@ -28,7 +28,7 @@ const (
 	maxSpeedLimitMbps      = 1000000
 	maxLoginFailures       = 5
 	maxTrackedLoginClients = 10000
-	loginFailureWindow     = time.Minute
+	loginFailureWindow     = 15 * time.Minute
 	loginLockoutDuration   = time.Minute
 )
 
@@ -319,7 +319,7 @@ func main() {
 	mux.HandleFunc("/api/agent/heartbeat", app.handleAgentHeartbeat)
 	mux.HandleFunc(edgeIPCheckPath, app.handleAgentClientIPCheck)
 	mux.HandleFunc("/api/me/login", cors(app.csrfMiddleware(app.handleShareSelfLogin)))
-	mux.HandleFunc("/api/me/logout", cors(app.handleShareSelfLogout))
+	mux.HandleFunc("/api/me/logout", cors(app.csrfMiddleware(app.handleShareSelfLogout)))
 	mux.HandleFunc("/api/me", cors(app.handleShareSelf))
 	mux.HandleFunc("/api/me/", cors(app.handleShareSelf))
 	mux.HandleFunc("/api/upstream-test", cors(app.authMiddleware(app.handleUpstreamTest)))

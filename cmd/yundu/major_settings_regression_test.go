@@ -157,13 +157,13 @@ func TestFixedAppearanceAndProbeSettingsCannotBeOverridden(t *testing.T) {
 		t.Fatalf("fixed settings overridden: %+v", settings)
 	}
 }
-func TestAdministratorSixCharacterPasswordPolicy(t *testing.T) {
-	for _, password := range []string{"123456", "中文密码六字", strings.Repeat("a", 72)} {
+func TestAdministratorTenCharacterPasswordPolicy(t *testing.T) {
+	for _, password := range []string{"1234567890", "中文密码十个字符啊哈", strings.Repeat("a", 72)} {
 		if err := validateAdminPassword(password); err != nil {
 			t.Fatalf("valid password rejected: %v", err)
 		}
 	}
-	for _, password := range []string{"12345", "中文五字符", strings.Repeat("a", 73), strings.Repeat("中", 25), string([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff})} {
+	for _, password := range []string{"123456789", "中文密码九个字", strings.Repeat("a", 73), strings.Repeat("中", 25), string([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff})} {
 		if validateAdminPassword(password) == nil {
 			t.Fatal("invalid password accepted")
 		}
