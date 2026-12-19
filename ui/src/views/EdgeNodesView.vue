@@ -122,8 +122,10 @@ function upgradeStatusInfo(node: EdgeNode): { text: string; tone: string } | nul
   if (node.is_master) return null
   const raw = (node.upgrade_status || '').trim()
   if (!raw) {
-    if (node.agent_version && node.master_version && node.agent_version !== node.master_version) {
-      return { text: `从机版本 ${node.agent_version} 与主机 ${node.master_version} 不一致；远程升级已禁用（避免刷回上游原版），请手动逐台升级 agent。`, tone: 'warn' }
+    // Only warn for non-fork agents (upstream builds); fork agents on a
+    // nearby -nep.N build are fine and need no action.
+    if (node.agent_version && !node.agent_version.includes('-nep.')) {
+      return { text: `从机 agent 为非 fork 版本 ${node.agent_version}；远程升级已禁用（避免刷回上游原版），请手动换成 fork 版 agent。`, tone: 'warn' }
     }
     return null
   }
