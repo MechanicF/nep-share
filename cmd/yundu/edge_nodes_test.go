@@ -1151,7 +1151,9 @@ func TestEdgeAgentHealthAndRemoteUpgrade(t *testing.T) {
 		t.Fatalf("binary must remain untouched on checksum mismatch, got %q", string(gotOld))
 	}
 
-	// 3. Queue remote upgrade via Master API -> Heartbeat delivers -> Agent swaps binary & signals restartCh
+	// 3. Remote upgrade is disabled in this fork: the Master API must
+	// reject it and a heartbeat must not deliver any upgrade instruction,
+	// so the agent binary stays untouched and no restart is signalled.
 	serveBadSum = false
 	upgRec := httptest.NewRecorder()
 	app.handleEdgeNodeByID(upgRec, httptest.NewRequest(
@@ -1159,26 +1161,27 @@ func TestEdgeAgentHealthAndRemoteUpgrade(t *testing.T) {
 		fmt.Sprintf("/api/edge-nodes/%d/upgrade", node.ID),
 		strings.NewReader(`{"version":"v9.9.9"}`),
 	))
-	if upgRec.Code != http.StatusOK {
-		t.Fatalf("queue upgrade status=%d body=%s", upgRec.Code, upgRec.Body.String())
+	if upgRec.Code != http.StatusForbidden {
+		t.Fatalf("remote upgrade must be rejected: status=%d body=%s", upgRec.Code, upgRec.Body.String())
 	}
 
 	if err := agent.sendHeartbeat(context.Background()); err != nil {
-		t.Fatalf("upgrade heartbeat: %v", err)
+		t.Fatalf("post-rejection heartbeat: %v", err)
 	}
 
 	select {
 	case <-agent.restartCh:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for agent self-upgrade restart signal")
+		t.Fatalf("agent must not restart for a rejected remote upgrade")
+	case <-time.After(300 * time.Millisecond):
 	}
 	gotNew, err := os.ReadFile(exePath)
 	if err != nil {
-		t.Fatalf("read upgraded binary: %v", err)
+		t.Fatalf("read binary after rejected upgrade: %v", err)
 	}
-	if !bytes.Equal(gotNew, newBinaryPayload) {
-		t.Fatalf("upgraded binary mismatch: got %q", string(gotNew))
+	if string(gotNew) != "old-binary" {
+		t.Fatalf("binary must remain untouched after rejected upgrade, got %q", string(gotNew))
 	}
+	_ = newBinaryPayload
 }
 
 func TestEdgeNodeAlertMonitorTransitions(t *testing.T) {
@@ -1245,10 +1248,10 @@ func TestEdgeNodeAlertMonitorTransitions(t *testing.T) {
 	}
 }
 
-// TestEdgeUpgradeTargetUsesBaseVersion covers the remote-upgrade target
-// normalization: agent binaries only exist for upstream releases, so a panel
-// "-nep.N" suffix must never be sent to the agent as its upgrade target.
-func TestEdgeUpgradeTargetUsesBaseVersion(t *testing.T) {
+// TestEdgeRemoteUpgradeDisabled covers the fork policy: the panel must
+// never queue a remote agent upgrade (it would fetch an upstream binary),
+// whatever version the caller asks for.
+func TestEdgeRemoteUpgradeDisabled(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	db, err := openDB(dbPath)
 	if err != nil {
@@ -1274,34 +1277,21 @@ func TestEdgeUpgradeTargetUsesBaseVersion(t *testing.T) {
 	}
 	edgeRT.mu.Unlock()
 
-	postUpgrade := func(body string) EdgeNode {
-		t.Helper()
+	for _, body := range []string{`{"version":"v1.9.3-nep.14"}`, `{}`, `{"version":"v1.9.3"}`} {
 		rec := httptest.NewRecorder()
 		app.handleEdgeNodeByID(rec, httptest.NewRequest(http.MethodPost, "/api/edge-nodes/1/upgrade", strings.NewReader(body)))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("upgrade status=%d body=%s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("body=%s upgrade status=%d body=%s, want 403", body, rec.Code, rec.Body.String())
 		}
-		var view EdgeNode
-		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-			t.Fatalf("decode upgrade response: %v", err)
+		if !strings.Contains(rec.Body.String(), "远程升级已禁用") {
+			t.Fatalf("body=%s rejection must explain manual upgrade: %s", body, rec.Body.String())
 		}
-		return view
 	}
-
-	// An explicit "-nep.N" version from the panel must be stripped to base.
-	view := postUpgrade("\"version\":\"v1.9.3-nep.14\"")
-	if view.UpgradeTarget != "v1.9.3" {
-		t.Errorf("explicit version: upgrade_target=%q, want %q", view.UpgradeTarget, "v1.9.3")
-	}
-	// An empty version falls back to appVersion, also stripped to base.
-	view = postUpgrade("{}")
-	if want := baseVersion(appVersion); view.UpgradeTarget != want {
-		t.Errorf("default version: upgrade_target=%q, want %q", view.UpgradeTarget, want)
-	}
-	// A plain base version passes through unchanged.
-	view = postUpgrade("\"version\":\"v1.9.3\"")
-	if view.UpgradeTarget != "v1.9.3" {
-		t.Errorf("base version: upgrade_target=%q, want %q", view.UpgradeTarget, "v1.9.3")
+	edgeRT.mu.RLock()
+	target := edgeRT.nodes[1].upgradeTarget
+	edgeRT.mu.RUnlock()
+	if target != "" {
+		t.Fatalf("upgrade target must stay empty, got %q", target)
 	}
 }
 

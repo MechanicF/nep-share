@@ -23,7 +23,9 @@ import (
 )
 
 const (
-	edgeAgentReleaseBaseURL = "https://github.com/SonthyR/EMBY/releases/download"
+	// Fork releases only: never fetch an upstream agent binary. Remote
+	// self-upgrade is disabled regardless (see maybeTriggerUpgrade).
+	edgeAgentReleaseBaseURL = "https://github.com/MechanicF/nep-share/releases/download"
 	edgeAgentMaxBinaryBytes = 128 << 20
 	edgeProbeInterval       = 60 * time.Second
 	edgeAlertCheckInterval  = 15 * time.Second
@@ -233,44 +235,13 @@ func (a *edgeAgent) getUpgradeState() (string, string) {
 }
 
 func (a *edgeAgent) maybeTriggerUpgrade(ctx context.Context, version, requestID string) {
-	version = strings.TrimSpace(version)
-	requestID = strings.TrimSpace(requestID)
-	if version == "" || requestID == "" || version == appVersion {
-		return
+	// Self-upgrade is disabled in this fork: published binaries at the
+	// release base URL are upstream builds and would replace the fork
+	// agent. Ignore any upgrade instruction; upgrade nodes manually.
+	if strings.TrimSpace(version) != "" {
+		log.Printf("edge agent ignoring remote upgrade instruction to %s (disabled in this fork; upgrade manually)", strings.TrimSpace(version))
 	}
-	a.upgradeMu.Lock()
-	if a.lastHandledUpgradeID == requestID {
-		a.upgradeMu.Unlock()
-		return
-	}
-	a.upgradeMu.Unlock()
-	if !a.upgrading.CompareAndSwap(false, true) {
-		return
-	}
-	a.upgradeMu.Lock()
-	a.lastHandledUpgradeID = requestID
-	a.upgradeReqID = requestID
-	a.upgradeStatus = "updating"
-	a.upgradeMu.Unlock()
-
-	go func() {
-		defer a.upgrading.Store(false)
-		upgradeCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		defer cancel()
-		if err := a.performSelfUpgrade(upgradeCtx, version); err != nil {
-			log.Printf("edge agent self-upgrade to %s failed: %v", version, err)
-			a.setUpgradeState(requestID, "failed: "+err.Error())
-			a.triggerFlush()
-			return
-		}
-		log.Printf("edge agent upgraded binary to %s; restarting...", version)
-		a.setUpgradeState(requestID, "restarting")
-		a.triggerFlush()
-		time.Sleep(500 * time.Millisecond)
-		a.requestRestart()
-	}()
 }
-
 func (a *edgeAgent) performSelfUpgrade(ctx context.Context, targetVersion string) error {
 	if !validEdgeReleaseVersion(targetVersion) {
 		return fmt.Errorf("invalid target version %q", targetVersion)

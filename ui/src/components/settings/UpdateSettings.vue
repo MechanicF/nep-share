@@ -102,7 +102,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="group">
     <h2>版本更新</h2>
-    <p class="faint p">从 GitHub 发布页检查新版本。更新前会自动备份，失败会自动回滚。</p>
+    <p class="faint p">本 fork 不跟随上游发布，面板自更新已禁用，避免被刷回上游原版。新版本请手动构建并部署 fork 镜像。</p>
     <p v-if="summary" class="summary">{{ summary }}</p>
     <div v-if="release?.notes" class="notes">
       <pre>{{ release.notes }}</pre>
@@ -115,8 +115,7 @@ onBeforeUnmount(() => {
   </section>
   <section class="group">
     <h2>在服务器上更新</h2>
-    <p class="faint p">面板里不能更新时，在服务器上执行：</p>
-    <code class="cmd">bash &lt;(curl -fsSL https://raw.githubusercontent.com/SonthyR/EMBY/master/install.sh) update -y</code>
+    <p class="faint p">在服务器上手动部署新版 fork 镜像（备份数据库与 compose、换镜像 tag、验证心跳与会话），不要运行上游 install.sh 的 update，否则会装成上游原版。</p>
   </section>
 </template>
 

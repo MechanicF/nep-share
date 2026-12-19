@@ -2,7 +2,7 @@ package main
 
 import "testing"
 
-func TestEdgeUpgradeAvailableBaseVersion(t *testing.T) {
+func TestEdgeRemoteUpgradeNeverAvailable(t *testing.T) {
 	cases := []struct {
 		agent, master string
 		online        bool
@@ -12,8 +12,8 @@ func TestEdgeUpgradeAvailableBaseVersion(t *testing.T) {
 		{"v1.9.2", "v1.9.2-nep.9", true, true, false},
 		{"v1.9.2", "v1.9.2-nep.12", true, true, false},
 		{"v1.9.2-nep.12", "v1.9.2", true, true, false},
-		{"v1.9.2", "v1.9.3-nep.12", true, true, true},
-		{"v1.9.2", "v1.9.3-nep.1", true, true, true},
+		{"v1.9.2", "v1.9.3-nep.12", true, true, false},
+		{"v1.9.2", "v1.9.3-nep.1", true, true, false},
 		{"", "v1.9.2-nep.9", true, true, false},
 		{"v1.9.2", "v1.9.2", true, true, false},
 		{"v1.9.2", "v1.9.2-nep.9", false, true, false},

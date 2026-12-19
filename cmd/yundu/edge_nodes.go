@@ -2032,7 +2032,7 @@ func (a *App) edgeNodeInstallCommand(nodeID int64, listenPort int, token, origin
 		edgeInstallScriptRawBase, origin, nodeID, token, listenPort)
 }
 
-const edgeUninstallScriptRawBase = "https://raw.githubusercontent.com/SonthyR/EMBY/master/uninstall-agent.sh"
+const edgeUninstallScriptRawBase = "https://raw.githubusercontent.com/MechanicF/nep-share/master/uninstall-agent.sh"
 
 func edgeNodeUninstallCommand() string {
 	return fmt.Sprintf("curl -fsSL %s | sh", edgeUninstallScriptRawBase)
@@ -2055,7 +2055,10 @@ func baseVersion(v string) string {
 // when the panel is v1.9.2-nep.9, while a real base-version difference
 // (e.g. v1.9.2 vs v1.9.3) still flags an upgrade.
 func edgeUpgradeAvailable(online, enabled bool, agentVersion, masterVersion string) bool {
-	return online && enabled && agentVersion != "" && baseVersion(agentVersion) != baseVersion(masterVersion)
+	// Remote upgrade is disabled (see the "upgrade" admin action): never
+	// flag a node as remotely upgradeable, regardless of version skew.
+	// The panel still shows each node's version for manual upgrades.
+	return false
 }
 
 func (a *App) buildEdgeNodeView(id int64, origin string, includeCommand bool) (EdgeNode, bool) {
@@ -2644,35 +2647,12 @@ func (a *App) handleEdgeNodeByID(w http.ResponseWriter, r *http.Request) {
 			a.jsonErr(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		var req struct {
-			Version string `json:"version"`
-		}
-		if r.Body != nil {
-			_ = decodeJSONBody(w, r, &req)
-		}
-		target := strings.TrimSpace(req.Version)
-		if target == "" {
-			target = appVersion
-		}
-		// Agent binaries only exist for upstream releases, so the upgrade
-		// target must be the base version: sending "v1.9.3-nep.14" would make
-		// the agent request a non-existent upstream release (SHA256SUMS 404).
-		target = baseVersion(target)
-		if !validEdgeReleaseVersion(target) {
-			a.jsonErr(w, http.StatusBadRequest, "目标版本号格式无效")
-			return
-		}
-		if a.pm != nil && a.pm.edges != nil {
-			a.pm.edges.mu.Lock()
-			if state := a.pm.edges.nodes[id]; state != nil {
-				state.upgradeTarget = target
-				state.upgradeRequestID = newEdgeUpgradeRequestID()
-				state.upgradeStatus = "pending"
-			}
-			a.pm.edges.mu.Unlock()
-		}
-		view, _ := a.buildEdgeNodeView(id, origin, true)
-		a.jsonOK(w, view)
+		// Remote agent upgrade is disabled in this fork: the only published
+		// agent binaries it could fetch are upstream releases, which would
+		// silently replace the fork agent (losing fork fixes). Nodes are
+		// upgraded manually, one by one. Reject here so direct API calls
+		// cannot bypass the hidden UI button.
+		a.jsonErr(w, http.StatusForbidden, "远程升级已禁用：节点 agent 请手动逐台升级，避免被刷回上游原版")
 	case "probe-isp":
 		if r.Method != http.MethodPost {
 			a.jsonErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -3613,8 +3593,10 @@ func (a *App) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	upgradeVersion := node.upgradeTarget
-	upgradeReqID := node.upgradeRequestID
+	// Remote upgrade is disabled: never deliver an upgrade instruction in
+	// a heartbeat reply, even if stale state somehow carries one.
+	upgradeVersion := ""
+	upgradeReqID := ""
 	needAutoDNSSync := false
 	if node.autoHTTPS && node.publicHost != "" {
 		effectiveIP := strings.TrimSpace(node.publicIP)

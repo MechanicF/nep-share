@@ -63,7 +63,7 @@ const installOpen = ref(false)
 const installNode = ref<EdgeNode | null>(null)
 const upgradingId = ref<number | null>(null)
 const upgradingAll = ref(false)
-const DEFAULT_UNINSTALL_COMMAND = 'curl -fsSL https://raw.githubusercontent.com/SonthyR/EMBY/master/uninstall-agent.sh | sh'
+const DEFAULT_UNINSTALL_COMMAND = 'curl -fsSL https://raw.githubusercontent.com/MechanicF/nep-share/master/uninstall-agent.sh | sh'
 const uninstallCommand = computed(() => installNode.value?.uninstall_command || DEFAULT_UNINSTALL_COMMAND)
 
 const STATUS_LABEL: Record<EdgeNodeStatus, string> = {
@@ -122,8 +122,8 @@ function upgradeStatusInfo(node: EdgeNode): { text: string; tone: string } | nul
   if (node.is_master) return null
   const raw = (node.upgrade_status || '').trim()
   if (!raw) {
-    if (node.online && node.upgrade_available && !supportsRemoteUpgrade(node.agent_version)) {
-      return { text: `当前从机为旧版 ${node.agent_version}，不支持远程自更新；请点击「安装命令」在从机重跑一次升级到 ${masterBaseVersion(node.master_version) || '最新版'}。`, tone: 'warn' }
+    if (node.agent_version && node.master_version && node.agent_version !== node.master_version) {
+      return { text: `从机版本 ${node.agent_version} 与主机 ${node.master_version} 不一致；远程升级已禁用（避免刷回上游原版），请手动逐台升级 agent。`, tone: 'warn' }
     }
     return null
   }
@@ -144,8 +144,10 @@ function isUpgradeBusy(node: EdgeNode): boolean {
   return st === 'pending' || st === 'queued' || st === 'updating' || st === 'restarting'
 }
 
-function isNodeUpgradeable(node: EdgeNode): boolean {
-  return !node.is_master && !!(node.enabled && node.online && node.upgrade_available && supportsRemoteUpgrade(node.agent_version) && !isUpgradeBusy(node))
+function isNodeUpgradeable(_node: EdgeNode): boolean {
+  // Remote upgrade is disabled in this fork: it would fetch an upstream
+  // agent and overwrite fork fixes. Nodes are upgraded manually.
+  return false
 }
 
 const upgradeableNodes = computed(() => nodes.value.filter(isNodeUpgradeable))
@@ -1162,6 +1164,7 @@ async function resetNodeCircuit(node: EdgeNode) {
         <p class="faint">在目标 Linux 服务器（普通 VPS 或 NAT 小鸡均可）以 root 或 sudo 权限执行以下命令：</p>
         <pre class="cmd"><code>{{ installNode.install_command }}</code></pre>
         <ul class="tips">
+          <li><strong>注意：安装命令装的是上游原版 agent</strong>，装完请手动换成 fork 版 agent 再上线使用，否则会缺失 fork 的修复。</li>
           <li>从机仅运行轻量 <code>meridian agent</code> 进程（约 15–25 MB 内存，无数据库/无面板），启动后约 5 秒自动上线。</li>
           <li>请确保放行 TCP <strong>{{ installNode.public_port }}</strong> 端口（NAT 机器请确认端口映射指向本机 {{ installNode.listen_port || installNode.public_port }} 端口）。</li>
           <li v-if="installNode.public_host && installNode.tls_mode === 'auto'">

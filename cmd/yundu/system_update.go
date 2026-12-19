@@ -23,7 +23,9 @@ import (
 // releaseRepo is the GitHub "owner/name" that publishes Yundu releases. Empty
 // disables the in-panel update check, so a build never upgrades itself to a
 // different project's binary.
-const releaseRepo = "SonthyR/EMBY"
+// Deliberately empty in this fork: the upstream repo's releases are a
+// different project's binaries and must never be offered as an update.
+const releaseRepo = ""
 
 var stableVersionPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 var comparableVersionPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:[-+][0-9A-Za-z.-]+)?$`)
@@ -145,24 +147,9 @@ func (a *App) handleSystemUpdate(w http.ResponseWriter, r *http.Request) {
 		a.jsonErr(w, 405, "method not allowed")
 		return
 	}
-	var request struct {
-		Version string `json:"version"`
-	}
-	if decodeJSONBody(w, r, &request) != nil || !stableVersionPattern.MatchString(request.Version) {
-		a.jsonErr(w, 400, "请选择有效的正式版本")
-		return
-	}
-	if !versionNewer(request.Version, appVersion) {
-		a.jsonErr(w, 409, "仅允许更新到更高的正式版本")
-		return
-	}
-	body, _ := json.Marshal(request)
-	job, err := callUpdateAgent(r.Context(), http.MethodPost, strings.NewReader(string(body)))
-	if err != nil {
-		a.jsonErr(w, 409, err.Error())
-		return
-	}
-	a.jsonOK(w, job)
+	// Panel self-update is disabled in this fork (it would install an
+	// upstream binary). Deploy new fork builds manually instead.
+	a.jsonErr(w, http.StatusForbidden, "面板自更新已禁用：请手动部署新版 fork 镜像，避免被刷回上游原版")
 }
 func (a *App) handleSystemUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -172,7 +159,7 @@ func (a *App) handleSystemUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	if releaseRepo == "" {
-		a.jsonErr(w, http.StatusServiceUnavailable, "尚未配置更新源，请手动替换新版本程序")
+		a.jsonErr(w, http.StatusServiceUnavailable, "面板自更新已禁用：本 fork 不跟随上游发布，请手动部署新版镜像")
 		return
 	}
 	release, err := fetchUpdateRelease(ctx, &http.Client{Timeout: 10 * time.Second}, "https://api.github.com/repos/"+releaseRepo+"/releases/latest", appVersion)
