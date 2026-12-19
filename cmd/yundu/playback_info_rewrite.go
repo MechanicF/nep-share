@@ -729,7 +729,17 @@ func rewritePlaybackInfoResponse(payload []byte, session *dynamicRewriteSession)
 				session.rememberRelativePlaybackPath(text)
 				if session.rewriteRelative && session.issuer != nil {
 					if prefix := requestPathIngressPrefix(session.ctx, session.issuer.pathPrefix); prefix != "" {
-						source[field] = addIngressPathPrefix(text, prefix)
+						// On a personal route to a non-preferred site, carry the
+						// site selector so the stream request routes back to this
+						// site deterministically instead of relying on session
+						// draining/preferred-site fallback.
+						if userID, ok := shareRouteUserFromContext(session.ctx); ok &&
+							session.issuer.pm != nil && session.issuer.pm.shares != nil &&
+							session.issuer.pm.shares.activeSiteID(userID) != session.issuer.siteID {
+							source[field] = addPersonalRouteSelector(text, prefix, routeSiteSelector(session.issuer.site))
+						} else {
+							source[field] = addIngressPathPrefix(text, prefix)
+						}
 					}
 				}
 			}

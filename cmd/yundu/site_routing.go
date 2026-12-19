@@ -366,6 +366,138 @@ func normalizeEmbeddedIngressPathPrefix(route, prefix string) string {
 	return route
 }
 
+// stripEmbeddedRegisteredPrefix removes an ingress prefix that Emby embedded
+// after its application base ("/emby/<prefix>/videos/...") when that prefix is
+// a registered personal-route or site path prefix and what follows is a known
+// media/application route. This covers the personal-route + site-selector
+// form: the entry prefix stripped at the router is the personal prefix (or the
+// site prefix), while the prefix Emby embedded from X-Forwarded-Prefix may be
+// the other one, so normalizeEmbeddedIngressPathPrefix alone misses it and
+// the malformed path is forwarded to the origin, which 404s. Only registered
+// prefixes are stripped, a segment that is itself a known application route
+// (e.g. the "videos" in /emby/videos/<id>) is never treated as a prefix, and
+// normal paths are left untouched. At most three embedded layers are removed.
+// isNextRegistered, when non-nil, additionally recognizes a following
+// segment as a registered prefix/selector ("/emby/<personal>/<selector>/
+// videos/..."); it defaults to isRegistered.
+func stripEmbeddedRegisteredPrefix(pathValue string, isRegistered, isNextRegistered func(string) bool) string {
+	if pathValue == "" || isRegistered == nil {
+		return pathValue
+	}
+	if isNextRegistered == nil {
+		isNextRegistered = isRegistered
+	}
+	for range 3 {
+		stripped, ok := stripOneEmbeddedRegisteredPrefix(pathValue, isRegistered, isNextRegistered)
+		if !ok {
+			return pathValue
+		}
+		pathValue = stripped
+	}
+	return pathValue
+}
+
+func stripOneEmbeddedRegisteredPrefix(pathValue string, isRegistered, isNextRegistered func(string) bool) (string, bool) {
+	for _, appBase := range []string{"/emby", "/jellyfin"} {
+		head := appBase + "/"
+		if len(pathValue) <= len(head) || !strings.EqualFold(pathValue[:len(head)], head) {
+			continue
+		}
+		rest := pathValue[len(head):]
+		segment := rest
+		remainder := ""
+		if index := strings.IndexByte(rest, '/'); index >= 0 {
+			segment = rest[:index]
+			remainder = rest[index:]
+		}
+		if segment == "" || remainder == "" {
+			return pathValue, false
+		}
+		if isKnownMediaApplicationRoute("/" + segment) {
+			return pathValue, false
+		}
+		next := remainder[1:]
+		if index := strings.IndexByte(next, '/'); index >= 0 {
+			next = next[:index]
+		}
+		switch strings.ToLower(next) {
+		case "audio", "livetv", "emya", "play":
+		default:
+			if !isKnownMediaApplicationRoute(remainder) {
+				// "/emby/<prefix>/<selector>/videos/...": accept when the next
+				// segment is itself a registered prefix/selector and a known
+				// media route follows it; the loop strips that layer next
+				// (or selector resolution does, on the personal route).
+				afterNext := remainder[len(next)+1:]
+				if !isNextRegistered("/"+strings.ToLower(next)) || !isKnownMediaApplicationRoute(afterNext) {
+					return pathValue, false
+				}
+			}
+		}
+		if !isRegistered("/" + strings.ToLower(segment)) {
+			return pathValue, false
+		}
+		return pathValue[:len(appBase)] + remainder, true
+	}
+	return pathValue, false
+}
+
+func normalizeEmbeddedRegisteredRequestPath(requestURL *url.URL, isRegistered, isNextRegistered func(string) bool) bool {
+	if requestURL == nil || requestURL.Path == "" {
+		return false
+	}
+	normalized := stripEmbeddedRegisteredPrefix(requestURL.Path, isRegistered, isNextRegistered)
+	if normalized == requestURL.Path {
+		return false
+	}
+	requestURL.Path = normalized
+	requestURL.RawPath = ""
+	return true
+}
+
+// addPersonalRouteSelector prefixes a relative PlaybackInfo URL with the
+// share user's personal route prefix and inserts the site selector after the
+// application base ("/<personal>/emby/<selector>/videos/..."), so the stream
+// request deterministically routes to the site that issued it instead of
+// relying on session draining or the preferred site. Embedded copies of the
+// personal prefix are normalized first; an already-present selector is kept.
+func addPersonalRouteSelector(route, personalPrefix, selector string) string {
+	if selector == "" || personalPrefix == "" || route == "" || route[0] != '/' {
+		return addIngressPathPrefix(route, personalPrefix)
+	}
+	pathEnd := len(route)
+	if index := strings.IndexAny(route, "?#"); index >= 0 {
+		pathEnd = index
+	}
+	pathValue := route[:pathEnd]
+	suffix := route[pathEnd:]
+	pathValue = normalizeEmbeddedIngressPathPrefix(pathValue, personalPrefix)
+	for ingressPathMatches(pathValue, personalPrefix) {
+		pathValue = strings.TrimPrefix(pathValue, personalPrefix)
+		if pathValue == "" {
+			pathValue = "/"
+			break
+		}
+	}
+	for _, appBase := range []string{"/emby", "/jellyfin"} {
+		if len(pathValue) < len(appBase) || !strings.EqualFold(pathValue[:len(appBase)], appBase) {
+			continue
+		}
+		rest := pathValue[len(appBase):]
+		if rest != "" && rest[0] != '/' {
+			continue
+		}
+		if rest == "/"+selector || strings.HasPrefix(rest, "/"+selector+"/") {
+			return personalPrefix + pathValue + suffix
+		}
+		return personalPrefix + pathValue[:len(appBase)] + "/" + selector + rest + suffix
+	}
+	if isKnownMediaApplicationRoute(pathValue) {
+		return personalPrefix + "/emby/" + selector + pathValue + suffix
+	}
+	return addIngressPathPrefix(route, personalPrefix)
+}
+
 func isKnownMediaApplicationRoute(pathValue string) bool {
 	if pathValue == "" || pathValue[0] != '/' {
 		return false

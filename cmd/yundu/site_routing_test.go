@@ -158,3 +158,65 @@ func TestPathIngressClientTrailingSlashWorksForAPIAndVideo(t *testing.T) {
 		})
 	}
 }
+
+func TestStripEmbeddedRegisteredPrefix(t *testing.T) {
+	personal := map[string]bool{"/2vepe3": true}
+	sites := map[string]bool{"/zdz": true, "/69": true}
+	isPersonal := func(p string) bool { return personal[p] }
+	isAny := func(p string) bool { return personal[p] || sites[p] }
+	for _, tt := range []struct {
+		name  string
+		path  string
+		emb   func(string) bool
+		next  func(string) bool
+		want  string
+	}{
+		// Personal route + selector: embedded personal prefix stripped,
+		// selector segment preserved for selector resolution.
+		{"personal embedded before selector", "/emby/2vepe3/zdz/videos/741813/stream.mp4", isPersonal, isAny, "/emby/zdz/videos/741813/stream.mp4"},
+		{"personal embedded direct media", "/emby/2vepe3/videos/741813/stream.mp4", isPersonal, isAny, "/emby/videos/741813/stream.mp4"},
+		// Site entry (site already determined): both layers stripped.
+		{"site entry both layers", "/emby/2vepe3/zdz/videos/1/stream.mp4", isAny, nil, "/emby/videos/1/stream.mp4"},
+		{"site entry embedded site prefix", "/emby/zdz/videos/1/stream.mp4", isAny, nil, "/emby/videos/1/stream.mp4"},
+		{"jellyfin base", "/jellyfin/2vepe3/Videos/1/master.m3u8", isAny, nil, "/jellyfin/Videos/1/master.m3u8"},
+		{"vendor route", "/emby/2vepe3/emya/video", isAny, nil, "/emby/emya/video"},
+		// Normal paths untouched.
+		{"normal media path", "/emby/videos/741813/stream.mp4", isAny, nil, "/emby/videos/741813/stream.mp4"},
+		{"normal items path", "/emby/Items/741813/Images/Primary", isAny, nil, "/emby/Items/741813/Images/Primary"},
+		{"no app base", "/videos/741813/stream.mp4", isAny, nil, "/videos/741813/stream.mp4"},
+		// Unregistered prefix not stripped.
+		{"unregistered prefix", "/emby/unknown9/videos/1/stream.mp4", isAny, nil, "/emby/unknown9/videos/1/stream.mp4"},
+		// Registered prefix followed by a non-media route is left alone.
+		{"registered but non-media next", "/emby/2vepe3/customthing/1", isAny, nil, "/emby/2vepe3/customthing/1"},
+		// A known application route segment is never treated as a prefix,
+		// even if a prefix happens to share its name.
+		{"known route segment", "/emby/videos/videos/1/stream.mp4", func(p string) bool { return p == "/videos" }, nil, "/emby/videos/videos/1/stream.mp4"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := stripEmbeddedRegisteredPrefix(tt.path, tt.emb, tt.next); got != tt.want {
+				t.Fatalf("stripEmbeddedRegisteredPrefix(%q) = %q, want %q", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAddPersonalRouteSelector(t *testing.T) {
+	for _, tt := range []struct {
+		route, personal, selector, want string
+	}{
+		{"/emby/videos/741813/stream.mp4?api_key=x", "/2vepe3", "zdz", "/2vepe3/emby/zdz/videos/741813/stream.mp4?api_key=x"},
+		{"/emby/2vepe3/videos/741813/stream.mp4", "/2vepe3", "zdz", "/2vepe3/emby/zdz/videos/741813/stream.mp4"},
+		{"/2vepe3/emby/videos/1/stream.mp4", "/2vepe3", "zdz", "/2vepe3/emby/zdz/videos/1/stream.mp4"},
+		{"/emby/zdz/videos/1/stream.mp4", "/2vepe3", "zdz", "/2vepe3/emby/zdz/videos/1/stream.mp4"},
+		{"/videos/1/stream.mp4", "/2vepe3", "zdz", "/2vepe3/emby/zdz/videos/1/stream.mp4"},
+		{"/jellyfin/Videos/1/master.m3u8", "/2vepe3", "zdz", "/2vepe3/jellyfin/zdz/Videos/1/master.m3u8"},
+		// No selector: falls back to plain personal prefixing.
+		{"/emby/videos/1/stream.mp4", "/2vepe3", "", "/2vepe3/emby/videos/1/stream.mp4"},
+		// Relative without leading slash is left for client resolution.
+		{"videos/1/stream.mp4", "/2vepe3", "zdz", "videos/1/stream.mp4"},
+	} {
+		if got := addPersonalRouteSelector(tt.route, tt.personal, tt.selector); got != tt.want {
+			t.Fatalf("addPersonalRouteSelector(%q, %q, %q) = %q, want %q", tt.route, tt.personal, tt.selector, got, tt.want)
+		}
+	}
+}

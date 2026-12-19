@@ -159,6 +159,9 @@ func (a *App) publicHostRouter(panel http.Handler) http.Handler {
 				normalizeEmbeddedIngressRequestPath(r.URL, prefix)
 				stripIngressPathPrefix(r.URL, prefix)
 				normalizeStrippedIngressRequestPath(r.URL, prefix)
+				// The site is already determined here, so an embedded copy of
+				// any registered prefix (personal or site) can be stripped.
+				normalizeEmbeddedRegisteredRequestPath(r.URL, a.pm.isRegisteredIngressPrefix, nil)
 				handler.ServeHTTP(w, r)
 				return
 			}
@@ -177,6 +180,10 @@ func (a *App) publicHostRouter(panel http.Handler) http.Handler {
 				normalizeEmbeddedIngressRequestPath(r.URL, prefix)
 				stripIngressPathPrefix(r.URL, prefix)
 				normalizeStrippedIngressRequestPath(r.URL, prefix)
+				// Strip an embedded personal prefix ("/emby/<personal>/videos/...")
+				// before selector resolution, but keep a site selector segment
+				// ("/emby/<selector>/videos/...") for resolveShareRouteTarget.
+				normalizeEmbeddedRegisteredRequestPath(r.URL, a.pm.isRegisteredShareRoutePrefix, a.pm.isRegisteredIngressPrefix)
 				siteID, errStatus, errMsg := a.pm.shares.resolveShareRouteTarget(shareUserID, r, requestClientKey(r, a.trustedProxies))
 				if errStatus != 0 {
 					writeShareJSONError(w, errStatus, errMsg)

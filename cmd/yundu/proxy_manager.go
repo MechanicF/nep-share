@@ -638,3 +638,23 @@ func (pm *ProxyManager) ShareRoutePrefixUserID(prefix string) (int64, bool) {
 	}
 	return pm.shares.routePrefixUserID(prefix)
 }
+
+// isRegisteredShareRoutePrefix reports whether prefix ("/abc" form) is a
+// registered personal-route prefix.
+func (pm *ProxyManager) isRegisteredShareRoutePrefix(prefix string) bool {
+	_, ok := pm.ShareRoutePrefixUserID(prefix)
+	return ok
+}
+
+// isRegisteredIngressPrefix reports whether prefix ("/abc" form) is any
+// registered ingress prefix: a personal-route prefix or a site path prefix.
+func (pm *ProxyManager) isRegisteredIngressPrefix(prefix string) bool {
+	if pm == nil {
+		return false
+	}
+	if pm.isRegisteredShareRoutePrefix(prefix) {
+		return true
+	}
+	_, ok := pm.PathPrefixSiteID(prefix)
+	return ok
+}

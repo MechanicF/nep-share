@@ -420,6 +420,13 @@ func (pm *ProxyManager) StartSite(site Site) error {
 		if site.PathPrefix != "" && !isReservedDynamicRoute(r.URL.Path) {
 			stripIngressPathPrefix(r.URL, site.PathPrefix)
 		}
+		// Strip an embedded registered prefix ("/emby/<personal>/videos/...")
+		// that survived entry routing, e.g. personal-route + site-selector
+		// playback where Emby embedded the personal prefix from
+		// X-Forwarded-Prefix. The site is already determined here.
+		if pm != nil && !isReservedDynamicRoute(r.URL.Path) {
+			normalizeEmbeddedRegisteredRequestPath(r.URL, pm.isRegisteredIngressPrefix, nil)
+		}
 		clientRequestContext := r.Context()
 		requestLogWriter := &requestLogResponseWriter{ResponseWriter: w}
 		requestLogEntry := newRequestLogEvent(site, r, inst.trustedProxies, policy)
