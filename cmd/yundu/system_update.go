@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -186,11 +188,14 @@ func (a *App) handleSystemUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	a.jsonOK(w, release)
 }
 
+type peerUIDContextKey struct{}
+
 type updateAgent struct {
-	mu        sync.Mutex
-	job       updateJob
-	run       func(string) error
-	stateFile string
+	mu         sync.Mutex
+	job        updateJob
+	run        func(string) error
+	stateFile  string
+	allowedUID uint32
 }
 
 func (a *updateAgent) persistLocked() {
@@ -217,6 +222,12 @@ func (a *updateAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(405)
 		return
 	}
+	peerUID, ok := r.Context().Value(peerUIDContextKey{}).(uint32)
+	if !ok || (peerUID != 0 && peerUID != a.allowedUID) {
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(updateJob{Message: "没有权限触发更新"})
+		return
+	}
 	var request struct {
 		Version string `json:"version"`
 	}
@@ -225,6 +236,11 @@ func (a *updateAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if decoder.Decode(&request) != nil || !stableVersionPattern.MatchString(request.Version) {
 		w.WriteHeader(400)
 		_ = json.NewEncoder(w).Encode(updateJob{Message: "无效更新版本"})
+		return
+	}
+	if !versionNewer(request.Version, appVersion) {
+		w.WriteHeader(409)
+		_ = json.NewEncoder(w).Encode(updateJob{Message: "仅允许更新到更高的正式版本"})
 		return
 	}
 	a.mu.Lock()
@@ -280,7 +296,15 @@ func runUpdateAgent(args []string) error {
 	if err = os.Chmod(socket, 0660); err != nil { // #nosec G302 -- root-owned Unix socket intentionally permits the dedicated meridian service group to connect.
 		return err
 	}
-	agent := &updateAgent{job: updateJob{State: "idle", Message: "更新服务已就绪"}, stateFile: "/var/lib/meridian-updater/status.json"}
+	meridianUID := uint32(0)
+	if u, err := user.Lookup("meridian"); err != nil {
+		log.Printf("无法解析 meridian 用户，仅允许 root 触发更新: %v", err)
+	} else if uid, err := strconv.ParseUint(u.Uid, 10, 32); err != nil {
+		log.Printf("无法解析 meridian 用户 UID，仅允许 root 触发更新: %v", err)
+	} else {
+		meridianUID = uint32(uid)
+	}
+	agent := &updateAgent{job: updateJob{State: "idle", Message: "更新服务已就绪"}, stateFile: "/var/lib/meridian-updater/status.json", allowedUID: meridianUID}
 	if data, err := os.ReadFile(agent.stateFile); err == nil {
 		_ = json.Unmarshal(data, &agent.job)
 		if agent.job.State == "running" {
@@ -289,18 +313,38 @@ func runUpdateAgent(args []string) error {
 		}
 	}
 	agent.run = func(version string) error {
+		if err := validateRootOwnedInstaller(installer); err != nil {
+			return fmt.Errorf("installer 校验失败: %w", err)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
 		// The path comes only from the root-owned systemd unit. HTTP input never
 		// controls the executable, options, repository, filesystem or shell text.
 		command := exec.CommandContext(ctx, "/bin/bash", installer, "update", "--yes") // #nosec G204 -- administrator-owned fixed installer; version is passed only as validated environment data.
-		command.Env = append(os.Environ(), "MERIDIAN_EXPECTED_UPDATE_VERSION="+version)
+		command.Env = []string{
+			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+			"HOME=/root",
+			"LANG=C.UTF-8",
+			"MERIDIAN_EXPECTED_UPDATE_VERSION=" + version,
+		}
 		command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
 		command.WaitDelay = 90 * time.Second
 		command.Stdout = os.Stdout
 		command.Stderr = os.Stderr
 		return command.Run()
 	}
-	server := &http.Server{Handler: agent, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 8192}
+	server := &http.Server{
+		Handler:           agent,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		MaxHeaderBytes:    8192,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if uid, ok := peerUIDFromConn(c); ok {
+				return context.WithValue(ctx, peerUIDContextKey{}, uid)
+			}
+			return ctx
+		},
+	}
 	return server.Serve(listener)
 }

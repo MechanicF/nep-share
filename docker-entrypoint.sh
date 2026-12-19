@@ -149,8 +149,9 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 if [ "$setup_generated" -eq 1 ]; then
-    printf '\nMeridian 首次初始化令牌: %s\n' "$setup"
-    printf '请打开面板创建管理员；以后可用 docker compose logs meridian 查找此令牌。\n\n'
+    printf '\nMeridian 首次初始化令牌已保存到数据卷 .meridian-secrets 文件中。\n'
+    printf '请使用 docker exec <container> 查看该文件中 SETUP_TOKEN 一行，'
+    printf '或打开面板创建管理员。\n\n'
 fi
 
 if [ "$(id -u)" -eq 0 ]; then

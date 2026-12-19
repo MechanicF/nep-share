@@ -211,7 +211,9 @@ func TestUpdateAgentSerializesJobsAndReportsFailure(t *testing.T) {
 		agent := &updateAgent{job: updateJob{State: "idle"}, run: func(version string) error { started <- version; <-finish; return runErr }}
 		post := func(body string) *httptest.ResponseRecorder {
 			w := httptest.NewRecorder()
-			agent.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/update", strings.NewReader(body)))
+			req := httptest.NewRequest(http.MethodPost, "/update", strings.NewReader(body))
+			req = req.WithContext(context.WithValue(req.Context(), peerUIDContextKey{}, uint32(0)))
+			agent.ServeHTTP(w, req)
 			return w
 		}
 		if w := post(`{"version":"v1.13.0","command":"arbitrary"}`); w.Code != 400 {
