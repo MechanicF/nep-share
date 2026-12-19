@@ -152,7 +152,7 @@ jobs:
           go-version: '1.26.11'
 
       - name: Generate checksums
-        run: sha256sum meridian-* > SHA256SUMS
+        run: sha256sum meridian-* install.sh uninstall-agent.sh > SHA256SUMS
 
       - name: Sign checksums with Sigstore
         run: |
@@ -179,6 +179,8 @@ jobs:
           name: 云渡 ${{ needs.verify.outputs.release_tag }}
           files: |
             meridian-*
+            install.sh
+            uninstall-agent.sh
             SHA256SUMS
             SHA256SUMS.bundle
           body_path: ${{ github.workspace }}/RELEASE_NOTES.md

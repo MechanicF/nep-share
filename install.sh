@@ -100,7 +100,7 @@ init_privilege() {
 }
 
 as_root() {
-    "${ROOT_PREFIX[@]}" "$@"
+    "${ROOT_PREFIX[@]+"${ROOT_PREFIX[@]}"}" "$@"
 }
 
 is_systemd() {
@@ -268,7 +268,7 @@ verify_update_snapshot() {
             files+=("$rel" "${rel}-wal" "${rel}-shm")
             ;;
     esac
-    for rel in "${files[@]}"; do
+    for rel in "${files[@]+"${files[@]}"}"; do
         if as_root test -e "${DATA_DIR}/${rel}"; then
             as_root cmp -s -- "${DATA_DIR}/${rel}" "${snapshot_dir}/data/${rel}" || return 1
         fi
@@ -485,7 +485,7 @@ make_release_tmp_dir() {
     norm_primary="$primary"
     while [ "$norm_primary" != "/" ] && [[ "$norm_primary" == */ ]]; do norm_primary="${norm_primary%/}"; done
 
-    for cand in "${candidates[@]}"; do
+    for cand in "${candidates[@]+"${candidates[@]}"}"; do
         [ -n "$cand" ] || continue
         norm="$cand"
         while [ "$norm" != "/" ] && [[ "$norm" == */ ]]; do norm="${norm%/}"; done
@@ -555,16 +555,23 @@ cosign_sha256_for_platform() {
 
 ensure_cosign() {
     local tmp_dir="$1" suffix expected actual candidate existing
-    if [ -n "$COSIGN_BIN" ] && [ -x "$COSIGN_BIN" ]; then
+    if [ -n "${COSIGN_BIN:-}" ] && [ -x "$COSIGN_BIN" ]; then
         return 0
     fi
     existing=$(command -v cosign 2>/dev/null || true)
     if [ -n "$existing" ]; then
-        COSIGN_BIN="$existing"
-        return 0
+        suffix=$(detect_platform) || fail "无法检测当前平台以校验 PATH 中的 cosign"
+        expected=$(cosign_sha256_for_platform "$suffix") \
+            || fail "cosign 不支持当前平台: $suffix"
+        actual=$(sha256_file "$existing" | tr '[:upper:]' '[:lower:]')
+        if [ "$actual" = "$expected" ]; then
+            COSIGN_BIN="$existing"
+            return 0
+        fi
+        warn "PATH 中的 cosign (${existing}) 与固定 SHA-256 不符，将下载受信版本"
     fi
 
-    suffix=$(detect_platform)
+    suffix=$(detect_platform) || fail "无法检测当前平台以获取 cosign"
     expected=$(cosign_sha256_for_platform "$suffix") \
         || fail "cosign 不支持当前平台: $suffix"
     candidate="${tmp_dir}/cosign-${suffix}"
@@ -587,7 +594,7 @@ is_legacy_unsigned_release() {
     esac
     if [ -n "${MERIDIAN_LEGACY_UNSIGNED_VERSIONS:-}" ]; then
         read -r -a legacy_list <<< "$MERIDIAN_LEGACY_UNSIGNED_VERSIONS"
-        for item in "${legacy_list[@]}"; do
+        for item in "${legacy_list[@]+"${legacy_list[@]}"}"; do
             if [ "$item" = "$version" ]; then
                 return 0
             fi
@@ -1476,7 +1483,18 @@ resolve_update_lock_file() {
     printf '%s/%s.lock\n' "$lock_dir" "$instance_hash"
 }
 
+acquire_instance_lock() {
+    local lock_file
+    lock_file=$(resolve_update_lock_file 2>/dev/null) || {
+        warn "实例锁文件路径暂时无法解析，跳过软锁"
+        return 0
+    }
+    acquire_update_lock
+    UPDATE_LOCK_HELD=1
+}
+
 acquire_update_lock() {
+    [ "${UPDATE_LOCK_HELD:-0}" = "1" ] && return 0
     local lock_file lock_dir
     lock_file=$(resolve_update_lock_file) || fail "无法确定实例锁路径或安装目录不存在: $INSTALL_DIR"
     lock_dir=${lock_file%/*}
@@ -1643,19 +1661,19 @@ install_cli_packages() {
     case "$manager" in
         apt)
             as_root apt-get update || return 1
-            as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
+            as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]+"${packages[@]}"}"
             ;;
         dnf)
-            as_root dnf install -y "${packages[@]}"
+            as_root dnf install -y "${packages[@]+"${packages[@]}"}"
             ;;
         yum)
-            as_root yum install -y "${packages[@]}"
+            as_root yum install -y "${packages[@]+"${packages[@]}"}"
             ;;
         apk)
-            as_root apk add --no-cache bash "${packages[@]}"
+            as_root apk add --no-cache bash "${packages[@]+"${packages[@]}"}"
             ;;
         pacman)
-            as_root pacman -S --noconfirm --needed bash "${packages[@]}"
+            as_root pacman -S --noconfirm --needed bash "${packages[@]+"${packages[@]}"}"
             ;;
         *) return 1 ;;
     esac
@@ -1671,7 +1689,7 @@ ensure_cli_dependencies() {
     if [ "$action" = update ] && [ "$(uname -s)" = Linux ]; then
         required+=(flock)
     fi
-    for command_name in "${required[@]}"; do
+    for command_name in "${required[@]+"${required[@]}"}"; do
         command -v "$command_name" >/dev/null 2>&1 || missing+=("$command_name")
     done
     [ "${#missing[@]}" -eq 0 ] && return 0
@@ -1683,7 +1701,7 @@ ensure_cli_dependencies() {
     info "正在使用 ${manager} 补齐安装依赖: ${missing[*]}"
     install_cli_packages "$manager" "$action" \
         || fail "自动安装基础依赖失败"
-    for command_name in "${required[@]}"; do
+    for command_name in "${required[@]+"${required[@]}"}"; do
         need_cmd "$command_name"
     done
 }
@@ -2382,7 +2400,7 @@ configure_panel_domain() {
     else
         certbot_args+=(--register-unsafely-without-email)
     fi
-    if ! as_root certbot "${certbot_args[@]}" || ! nginx_test_and_reload \
+    if ! as_root certbot "${certbot_args[@]+"${certbot_args[@]}"}" || ! nginx_test_and_reload \
         || ! migrate_managed_nginx_redaction; then
         warn "HTTPS 证书申请或 Nginx 重载失败，正在恢复原配置"
         rollback_panel_transaction
@@ -2587,18 +2605,32 @@ panel_updater_supported_install() {
 setup_panel_updater() {
     panel_updater_supported_install || return 0
     "${INSTALL_DIR}/${BIN_NAME}" --version --features 2>/dev/null | grep -x panel-updater-v1 >/dev/null || { warn "当前二进制尚不支持面板更新服务，请更新到包含此功能的版本后重新运行 install -y"; return 0; }
-    local tmp_dir source_script socket_changed=0
+    local tmp_dir source_script socket_changed=0 expected actual
     tmp_dir=$(mktemp -d)
     chmod 0700 "$tmp_dir"
     source_script="${BASH_SOURCE[0]:-}"
     if [ -f "$source_script" ]; then
         cp -- "$source_script" "${tmp_dir}/install.sh" || { rm -rf -- "$tmp_dir"; return 1; }
     else
-        # curl | bash and process substitution do not leave a reusable source
-        # file. Fetch the maintained installer, not the installed binary's old
-        # tag: that would silently undo installer-only compatibility repairs.
-        download "https://raw.githubusercontent.com/${REPO}/master/install.sh" "${tmp_dir}/install.sh" \
+        # 从最新正式 Release 获取签名清单与安装器，不再直接拉取 master。
+        local version installer_url checksums_url bundle_url
+        version=$(resolve_latest_version) || { rm -rf -- "$tmp_dir"; return 1; }
+        installer_url="https://github.com/${REPO}/releases/download/${version}/install.sh"
+        checksums_url="https://github.com/${REPO}/releases/download/${version}/SHA256SUMS"
+        bundle_url="https://github.com/${REPO}/releases/download/${version}/SHA256SUMS.bundle"
+        info "获取受信安装器 ${version}..."
+        download "$installer_url" "${tmp_dir}/install.sh" || { rm -rf -- "$tmp_dir"; return 1; }
+        download "$checksums_url" "${tmp_dir}/SHA256SUMS" || { rm -rf -- "$tmp_dir"; return 1; }
+        download "$bundle_url" "${tmp_dir}/SHA256SUMS.bundle" || { rm -rf -- "$tmp_dir"; return 1; }
+        ( verify_release_signature "$version" "${tmp_dir}/SHA256SUMS" "${tmp_dir}/SHA256SUMS.bundle" ) \
             || { rm -rf -- "$tmp_dir"; return 1; }
+        expected=$(awk 'NF==2 && $2=="install.sh" {print $1}' "${tmp_dir}/SHA256SUMS" | tr '[:upper:]' '[:lower:]')
+        actual=$(sha256_file "${tmp_dir}/install.sh" | tr '[:upper:]' '[:lower:]')
+        if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            warn "下载的安装器 SHA-256 与发布清单不一致"
+            rm -rf -- "$tmp_dir"
+            return 1
+        fi
     fi
     bash -n "${tmp_dir}/install.sh" || { rm -rf -- "$tmp_dir"; return 1; }
     as_root install -d -o root -g root -m 0755 /usr/local/libexec/meridian || return 1
@@ -2673,6 +2705,7 @@ do_tls() (
     init_privilege
     ensure_cli_dependencies tls
     validate_install_dir; validate_data_dir; validate_backup_dir
+    acquire_instance_lock
     is_systemd || fail "自动配置泛域名证书需要 systemd"
     need_cmd systemd-run
     [ -x "${INSTALL_DIR}/${BIN_NAME}" ] || fail "请先安装 Meridian"
@@ -2793,6 +2826,7 @@ do_proxy() (
     init_privilege
     validate_data_dir
     validate_backup_dir
+    acquire_instance_lock
     local env_file current proxies work_dir backup_dir changed=0
     env_file=$(env_file_path)
     if ! as_root test -f "$env_file" || as_root test -L "$env_file"; then
@@ -2863,6 +2897,7 @@ do_install() {
     validate_install_dir
     validate_data_dir
     validate_backup_dir
+    acquire_instance_lock
 
     [ ! -x "$current_binary" ] || existing_install=1
     prompt_domain_choice "$existing_install"
@@ -3099,6 +3134,11 @@ fix_database_permissions() {
 
 cleanup_password_transaction() {
     local exit_code=$?
+    if [ "$exit_code" -ne 0 ] && [ "$PASSWORD_TRANSACTION" = "0" ] \
+        && [ "${PASSWORD_SERVICE_STOPPED:-0}" = "1" ]; then
+        as_root systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || true
+        PASSWORD_SERVICE_STOPPED=0
+    fi
     if [ "$exit_code" -ne 0 ] && [ "$PASSWORD_TRANSACTION" = "1" ] \
         && [ -n "$PASSWORD_SNAPSHOT_DIR" ] && [ -n "$PASSWORD_DB_PATH" ]; then
         warn "密码修改中断，正在恢复旧密码和 JWT 配置..."
@@ -3128,11 +3168,15 @@ abort_password_transaction() {
 do_password() {
     local password password_again length db_path tmp_dir snapshot_dir rotated_env new_secret mutated=0
     local current_binary="${INSTALL_DIR}/${BIN_NAME}"
+    PASSWORD_SERVICE_STOPPED=0
     validate_install_dir
     [ -x "$current_binary" ] || fail "Meridian 尚未安装"
     is_systemd || fail "自动修改密码要求 Meridian 由 systemd 管理"
     init_privilege
     ensure_cli_dependencies password
+    acquire_instance_lock
+    trap cleanup_password_transaction EXIT
+    trap abort_password_transaction INT TERM
     [ -f "$SERVICE_FILE" ] || fail "找不到 Meridian systemd 服务，请重新运行 install 修复安装"
     IFS= read -r -s -p "请输入新管理员密码（至少 6 个字符，最多 72 字节）: " password
     printf '\n'
@@ -3157,6 +3201,7 @@ do_password() {
     PASSWORD_TMP_DIR="$tmp_dir"
     PASSWORD_SNAPSHOT_DIR="$snapshot_dir"
     PASSWORD_DB_PATH="$db_path"
+    PASSWORD_SERVICE_STOPPED=1
     as_root systemctl stop "$SERVICE_NAME"
     if ! snapshot_auth_files "$snapshot_dir" "$db_path" || ! archive_auth_snapshot "$snapshot_dir"; then
         as_root systemctl start "$SERVICE_NAME" >/dev/null 2>&1 || true
@@ -3166,8 +3211,6 @@ do_password() {
     fi
     ok "凭据备份已创建: $LAST_BACKUP_PATH"
     PASSWORD_TRANSACTION=1
-    trap cleanup_password_transaction EXIT
-    trap abort_password_transaction INT TERM
 
     new_secret=$(generate_secret)
     write_rotated_env "$new_secret" "$rotated_env"
@@ -3186,6 +3229,7 @@ do_password() {
     fi
 
     PASSWORD_TRANSACTION=0
+    PASSWORD_SERVICE_STOPPED=0
     PASSWORD_TMP_DIR=""
     PASSWORD_SNAPSHOT_DIR=""
     PASSWORD_DB_PATH=""
@@ -3226,6 +3270,7 @@ do_uninstall() {
     local remove_data="$PURGE_DATA"
     init_privilege
     validate_install_dir
+    acquire_instance_lock
     warn "即将卸载 Meridian；Nginx、Certbot、证书和备份不会删除"
     if [ "$ASSUME_YES" != "1" ]; then
         if [ "$PURGE_DATA" = "1" ]; then
@@ -3360,6 +3405,7 @@ RCEOF
 do_agent() (
     local tmp_dir latest env_tmp
     init_privilege
+    acquire_instance_lock
     validate_install_dir
     validate_safe_directory "$AGENT_CONFIG_DIR" "从机配置目录"
     validate_safe_directory "$AGENT_BIN_DIR" "从机程序目录"
