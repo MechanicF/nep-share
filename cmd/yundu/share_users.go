@@ -33,13 +33,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
 	shareLoginBodyLimit       = 64 << 10
 	shareLoginResponseLimit   = 1 << 20
-	shareLoginFailureLimit    = 8
-	shareLoginFailureWindow   = 15 * time.Minute
 	shareLogoutTimeout        = 10 * time.Second
 	shareSessionTouchInterval = time.Minute
 )
@@ -218,8 +217,9 @@ func shortShareTokenHash(tokenHash string) string {
 }
 
 type shareSessionActivity struct {
-	activeStreams int
-	playing       bool
+	activeStreams      int
+	activeStreamsSince time.Time
+	playing            bool
 	// playingSince marks the start of the current watching episode
 	// (wall clock). The dashboard shows elapsed time from here, not
 	// the media position: seeks must not move it. Stamped once on the
@@ -352,9 +352,9 @@ type shareUserState struct {
 	pending atomic.Int64 // bytes metered but not yet written to share_users.traffic_used
 }
 
-type shareLoginFailure struct {
-	count int
-	first time.Time
+type selectorCacheEntry struct {
+	siteID    int64
+	expiresAt time.Time
 }
 
 type shareUserRuntime struct {
@@ -377,19 +377,21 @@ type shareUserRuntime struct {
 	activity            map[string]*shareSessionActivity
 	playbackTitleSlots  chan struct{}
 	drainTimer          *time.Timer
-	failures            map[string]*shareLoginFailure
 	revoking            map[int64]bool
 	inflightLoginTokens map[string]int
 	flushMu             sync.Mutex
 
-	handoffMu       sync.Mutex
-	handoffLocks    map[string]*sync.Mutex
-	loginTokenLocks map[string]*sync.Mutex
+	handoffMu            sync.Mutex
+	handoffLocks         map[string]*sync.Mutex
+	loginTokenLockShards [64]sync.Mutex
 
-	capMu        sync.Mutex
-	capabilities map[string]shareCapabilityOwner
-	loadError    error
-	accountRR    atomic.Uint64
+	capMu         sync.Mutex
+	capabilities  map[string]shareCapabilityOwner
+	selectorMu    sync.Mutex
+	selectorCache map[string]selectorCacheEntry
+	loadError     error
+	loadedOnce    bool // guarded by mu
+	accountRR     atomic.Uint64
 }
 
 func newShareUserRuntime(db *DB, pm *ProxyManager) *shareUserRuntime {
@@ -405,25 +407,81 @@ func newShareUserRuntime(db *DB, pm *ProxyManager) *shareUserRuntime {
 		dirtyClientIP:       make(map[string]string),
 		activity:            make(map[string]*shareSessionActivity),
 		playbackTitleSlots:  make(chan struct{}, playbackTitleLookupSlots),
-		failures:            make(map[string]*shareLoginFailure),
 		revoking:            make(map[int64]bool),
 		inflightLoginTokens: make(map[string]int),
 		handoffLocks:        make(map[string]*sync.Mutex),
-		loginTokenLocks:     make(map[string]*sync.Mutex),
+		selectorCache:       make(map[string]selectorCacheEntry),
 	}
 	if db != nil {
-		_ = db.syncAllSitesShareUsers()
+		if err := db.syncAllSitesShareUsers(); err != nil {
+			log.Printf("share users: syncAllSitesShareUsers: %v", err)
+		}
 		if err := rt.reload(); err != nil {
 			rt.loadError = err
 			log.Printf("share users: initial load failed: %v", err)
+			go rt.retryShareInitialLoad()
 		}
 	}
 	return rt
 }
 
+func (rt *shareUserRuntime) retryShareInitialLoad() {
+	backoff := 5 * time.Second
+	for {
+		time.Sleep(backoff)
+		if err := rt.reload(); err != nil {
+			rt.mu.Lock()
+			rt.loadError = err
+			rt.mu.Unlock()
+			log.Printf("share users: initial load retry failed: %v", err)
+			backoff *= 2
+			if backoff > 60*time.Second {
+				backoff = 60 * time.Second
+			}
+			continue
+		}
+		rt.mu.Lock()
+		rt.loadError = nil
+		rt.loadedOnce = true
+		rt.mu.Unlock()
+		log.Printf("share users: initial load succeeded after retry")
+		return
+	}
+}
+
+func (rt *shareUserRuntime) shareLoadBlocked() bool {
+	if rt == nil {
+		return true
+	}
+	rt.mu.RLock()
+	blocked := rt.loadError != nil && !rt.loadedOnce
+	rt.mu.RUnlock()
+	return blocked
+}
+
 func shareTokenHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+func asciiLowerShareName(s string) string {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	b := []byte(s)
+	for i := 0; i < len(b); i++ {
+		if b[i] >= 'A' && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 func (d *DB) shareExpiryTime(value string) time.Time {
@@ -512,6 +570,10 @@ func (rt *shareUserRuntime) reload() error {
 		return err
 	}
 	sessions := make(map[string]shareSessionEntry)
+	var badHashes []struct {
+		hash   string
+		siteID int64
+	}
 	for sessionRows.Next() {
 		var hash, tokenCipher, upTokenCipher, orderAttempt string
 		var entry shareSessionEntry
@@ -521,22 +583,32 @@ func (rt *shareUserRuntime) reload() error {
 		}
 		if orderAttempt != "" {
 			if err := json.Unmarshal([]byte(orderAttempt), &entry.edgeOrderAttempt); err != nil {
-				sessionRows.Close()
-				return fmt.Errorf("load edge order transition for user %d: %w", entry.userID, err)
+				log.Printf("share users: load edge order transition for user %d: %v", entry.userID, err)
+				badHashes = append(badHashes, struct {
+					hash   string
+					siteID int64
+				}{hash, entry.siteID})
+				continue
 			}
 		}
 		if entry.clientUID == "" && entry.upstreamUID != "" {
 			entry.clientUID = entry.upstreamUID
 		}
 		if tokenCipher != "" {
-			if plain, decErr := decryptSiteAccountSecret(tokenCipher); decErr == nil {
+			plain, decErr := decryptSiteAccountSecret(tokenCipher)
+			if decErr == nil {
 				entry.clientToken = plain
 				entry.upstreamToken = plain
+			} else {
+				log.Printf("share users: decrypt token cipher for user %d session %.8s: %v", entry.userID, hash, decErr)
 			}
 		}
 		if upTokenCipher != "" {
-			if plain, decErr := decryptSiteAccountSecret(upTokenCipher); decErr == nil && plain != "" {
+			plain, decErr := decryptSiteAccountSecret(upTokenCipher)
+			if decErr == nil && plain != "" {
 				entry.upstreamToken = plain
+			} else if decErr != nil {
+				log.Printf("share users: decrypt upstream token cipher for user %d session %.8s: %v", entry.userID, hash, decErr)
 			}
 		}
 		if rt.pm != nil && rt.pm.edges != nil && entry.clientIP != "" {
@@ -618,7 +690,7 @@ func (rt *shareUserRuntime) reload() error {
 		if state.sites == nil {
 			state.sites = map[int64]int64{}
 		}
-		byName[strings.ToLower(item.username)] = item.id
+		byName[asciiLowerShareName(item.username)] = item.id
 		if item.routePrefix != "" {
 			byRoute[item.routePrefix] = item.id
 		}
@@ -661,7 +733,19 @@ func (rt *shareUserRuntime) reload() error {
 			delete(rt.activity, hash)
 		}
 	}
+	for hash := range rt.dirtyClientIP {
+		if _, ok := sessions[hash]; !ok {
+			delete(rt.dirtyClientIP, hash)
+		}
+	}
+	for _, bad := range badHashes {
+		rt.revoked[bad.hash] = bad.siteID
+	}
+	rt.selectorMu.Lock()
+	rt.selectorCache = make(map[string]selectorCacheEntry)
+	rt.selectorMu.Unlock()
 	rt.loadError = nil
+	rt.loadedOnce = true
 	return nil
 }
 
@@ -996,6 +1080,14 @@ func (rt *shareUserRuntime) matchRouteSiteSelector(userID int64, segment string)
 	if isKnownMediaApplicationRoute("/" + segment) {
 		return 0
 	}
+	key := fmt.Sprintf("%d|%s", userID, strings.ToLower(segment))
+	rt.selectorMu.Lock()
+	if entry, ok := rt.selectorCache[key]; ok && time.Now().Before(entry.expiresAt) {
+		rt.selectorMu.Unlock()
+		return entry.siteID
+	}
+	rt.selectorMu.Unlock()
+
 	rt.mu.RLock()
 	state := rt.users[userID]
 	var order []int64
@@ -1004,6 +1096,7 @@ func (rt *shareUserRuntime) matchRouteSiteSelector(userID int64, segment string)
 	}
 	rt.mu.RUnlock()
 	if len(order) == 0 {
+		rt.storeSelectorCache(key, 0)
 		return 0
 	}
 	sites := make([]Site, 0, len(order))
@@ -1017,16 +1110,28 @@ func (rt *shareUserRuntime) matchRouteSiteSelector(userID int64, segment string)
 	// Pass 1: path-prefix selectors.
 	for _, site := range sites {
 		if prefix := strings.Trim(strings.TrimSpace(site.PathPrefix), "/"); prefix != "" && strings.EqualFold(prefix, segment) {
+			rt.storeSelectorCache(key, site.ID)
 			return site.ID
 		}
 	}
 	// Pass 2: host-ingress site names (lowercased).
 	for _, site := range sites {
 		if name := strings.ToLower(strings.TrimSpace(site.Name)); name != "" && strings.EqualFold(name, segment) {
+			rt.storeSelectorCache(key, site.ID)
 			return site.ID
 		}
 	}
+	rt.storeSelectorCache(key, 0)
 	return 0
+}
+
+func (rt *shareUserRuntime) storeSelectorCache(key string, siteID int64) {
+	rt.selectorMu.Lock()
+	if rt.selectorCache == nil || len(rt.selectorCache) > 4096 {
+		rt.selectorCache = make(map[string]selectorCacheEntry)
+	}
+	rt.selectorCache[key] = selectorCacheEntry{siteID: siteID, expiresAt: time.Now().Add(30 * time.Second)}
+	rt.selectorMu.Unlock()
 }
 
 // resolveRouteSiteSelector checks whether a personal-route request targets
@@ -1073,6 +1178,9 @@ func (rt *shareUserRuntime) resolveRouteSiteSelector(userID int64, r *http.Reque
 // hands off to the new #1 active site without forcing re-login.
 func (rt *shareUserRuntime) resolveShareRouteTarget(userID int64, r *http.Request, clientIP string) (int64, int, string) {
 	if rt == nil {
+		return 0, http.StatusServiceUnavailable, "服务暂不可用"
+	}
+	if rt.shareLoadBlocked() {
 		return 0, http.StatusServiceUnavailable, "服务暂不可用"
 	}
 	activeSite := rt.activeSiteID(userID)
@@ -1274,6 +1382,9 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 		}
 	}
 	if isMedia {
+		if act.activeStreams == 0 {
+			act.activeStreamsSince = now
+		}
 		act.activeStreams++
 		act.lastPlaybackAt = now
 		if site.MainVideoStreamMode == mainVideoStreamModeDirect {
@@ -1299,6 +1410,9 @@ func (rt *shareUserRuntime) acquireRequestActivityForSite(userID int64, tokenHas
 			if isMedia {
 				if act.activeStreams > 0 {
 					act.activeStreams--
+					if act.activeStreams == 0 {
+						act.activeStreamsSince = time.Time{}
+					}
 				}
 				if act.edgeFullStopped && act.activeStreams == 0 {
 					act.lastPlaybackAt = time.Time{}
@@ -1671,6 +1785,10 @@ func (rt *shareUserRuntime) intercept(w http.ResponseWriter, r *http.Request, si
 	if rt == nil {
 		return r, nil, nil, "", noop, false
 	}
+	if rt.shareLoadBlocked() {
+		writeShareJSONError(w, http.StatusServiceUnavailable, "服务暂不可用")
+		return r, nil, nil, "", noop, true
+	}
 	if isShareLoginRequest(r) {
 		req, pending, user, handled := rt.interceptLogin(w, r, site, clientIP)
 		return req, pending, user, "", noop, handled
@@ -1681,8 +1799,8 @@ func (rt *shareUserRuntime) intercept(w http.ResponseWriter, r *http.Request, si
 		hash := shareTokenHash(token)
 		rt.mu.RLock()
 		entry, ok := rt.sessions[hash]
-		revokedSite, revoked := rt.revoked[hash]
-		if !ok && revoked && (revokedSite == 0 || revokedSite == site.ID) {
+		_, revoked := rt.revoked[hash]
+		if revoked && !(ok && entry.siteID == site.ID) {
 			rt.mu.RUnlock()
 			writeShareJSONError(w, http.StatusUnauthorized, "登录已失效，请重新登录")
 			return r, nil, nil, "", noop, true
@@ -1728,7 +1846,9 @@ func (rt *shareUserRuntime) intercept(w http.ResponseWriter, r *http.Request, si
 					cur.clientIP = clientIP
 					rt.sessions[hash] = cur
 				}
-				rt.dirtyClientIP[hash] = clientIP
+				if _, exists := rt.dirtyClientIP[hash]; exists || len(rt.dirtyClientIP) < 20000 {
+					rt.dirtyClientIP[hash] = clientIP
+				}
 			}
 			rt.mu.Unlock()
 		}
@@ -1799,44 +1919,6 @@ func (rt *shareUserRuntime) intercept(w http.ResponseWriter, r *http.Request, si
 	return r, nil, nil, "", noop, false
 }
 
-func (rt *shareUserRuntime) loginBlocked(key string, now time.Time) bool {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	failure := rt.failures[key]
-	if failure == nil {
-		return false
-	}
-	if now.Sub(failure.first) > shareLoginFailureWindow {
-		delete(rt.failures, key)
-		return false
-	}
-	return failure.count >= shareLoginFailureLimit
-}
-
-func (rt *shareUserRuntime) recordLoginFailure(key string, now time.Time) {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if len(rt.failures) > 10000 {
-		for k, v := range rt.failures {
-			if now.Sub(v.first) > shareLoginFailureWindow {
-				delete(rt.failures, k)
-			}
-		}
-	}
-	failure := rt.failures[key]
-	if failure == nil || now.Sub(failure.first) > shareLoginFailureWindow {
-		failure = &shareLoginFailure{first: now}
-		rt.failures[key] = failure
-	}
-	failure.count++
-}
-
-func (rt *shareUserRuntime) clearLoginFailures(key string) {
-	rt.mu.Lock()
-	delete(rt.failures, key)
-	rt.mu.Unlock()
-}
-
 func (rt *shareUserRuntime) interceptLogin(w http.ResponseWriter, r *http.Request, site Site, clientIP string) (*http.Request, *shareLoginPending, *shareUserState, bool) {
 	// NEP Share: pure reverse proxy with light session registration.
 	// The user's own credentials pass straight through to the upstream
@@ -1868,7 +1950,7 @@ func (rt *shareUserRuntime) interceptLogin(w http.ResponseWriter, r *http.Reques
 	if isPersonalRoute {
 		state = rt.userStateByID(routeUserID)
 	} else {
-		lookup := strings.ToLower(strings.TrimSpace(parsed.username))
+		lookup := asciiLowerShareName(strings.TrimSpace(parsed.username))
 		rt.mu.RLock()
 		userID, known := rt.byName[lookup]
 		s := rt.users[userID]
@@ -1927,8 +2009,19 @@ func (rt *shareUserRuntime) interceptLogin(w http.ResponseWriter, r *http.Reques
 
 func truncateShareText(value string, limit int) string {
 	value = strings.TrimSpace(value)
-	if len(value) > limit {
-		return value[:limit]
+	if limit <= 0 {
+		return ""
+	}
+	if len(value) <= limit {
+		return value
+	}
+	value = value[:limit]
+	for !utf8.ValidString(value) && value != "" {
+		_, size := utf8.DecodeLastRuneInString(value)
+		if size <= 0 {
+			break
+		}
+		value = value[:len(value)-size]
 	}
 	return value
 }
@@ -1950,9 +2043,14 @@ func (rt *shareUserRuntime) upstreamCredentialCandidates(siteID, preferredAccoun
 		for rows.Next() {
 			var accID int64
 			var cnt int
-			if scanErr := rows.Scan(&accID, &cnt); scanErr == nil {
-				activeCounts[accID] = cnt
+			if scanErr := rows.Scan(&accID, &cnt); scanErr != nil {
+				log.Printf("share users: active account count scan: %v", scanErr)
+				continue
 			}
+			activeCounts[accID] = cnt
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			log.Printf("share users: active account count rows: %v", rowsErr)
 		}
 		_ = rows.Close()
 	}
@@ -2178,20 +2276,11 @@ func (c *shareLoginCapture) Write(b []byte) (int, error) {
 func (c *shareLoginCapture) Flush() {}
 
 func (rt *shareUserRuntime) loginTokenLock(hash string) *sync.Mutex {
-	rt.handoffMu.Lock()
-	defer rt.handoffMu.Unlock()
-	if rt.loginTokenLocks == nil {
-		rt.loginTokenLocks = make(map[string]*sync.Mutex)
+	var sum byte
+	for i := 0; i < len(hash); i++ {
+		sum += hash[i]
 	}
-	if mu, ok := rt.loginTokenLocks[hash]; ok {
-		return mu
-	}
-	if len(rt.loginTokenLocks) > 4096 {
-		rt.loginTokenLocks = make(map[string]*sync.Mutex)
-	}
-	mu := &sync.Mutex{}
-	rt.loginTokenLocks[hash] = mu
-	return mu
+	return &rt.loginTokenLockShards[int(sum)%len(rt.loginTokenLockShards)]
 }
 
 func (rt *shareUserRuntime) beginInflightLoginToken(token string) func() {
@@ -2872,7 +2961,6 @@ func (rt *shareUserRuntime) listAllLiveSessions() ([]liveShareSessionView, error
 		if err := rows.Scan(&item.ShareUserID, &item.Username, &item.SessionID, &item.SiteID, &item.SiteName, &streamMode, &item.DeviceName, &item.Client, &item.ClientIP, &egressNodeID, &item.LastSeenAt); err != nil {
 			return nil, err
 		}
-		item.ClientRegion = rt.lookupSessionRegion(item.ClientIP)
 		result = append(result, item)
 		egressNodes = append(egressNodes, egressNodeID)
 		streamModes = append(streamModes, streamMode)
@@ -3372,15 +3460,65 @@ func (rt *shareUserRuntime) flush() {
 		state.savedLastWatchedMS = max(state.savedLastWatchedMS, lastWatchedMS)
 		rt.mu.Unlock()
 	}
-	for hash, at := range touched {
-		_, _ = rt.db.db.Exec(`UPDATE share_user_sessions SET last_seen_at=? WHERE token_hash=?`, at.UTC().Format("2006-01-02 15:04:05"), hash)
+	restoreDirty := func() {
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		for hash, ip := range dirtyIPs {
+			if _, exists := rt.dirtyClientIP[hash]; !exists {
+				rt.dirtyClientIP[hash] = ip
+			}
+		}
 	}
-	for hash, ip := range dirtyIPs {
-		_, _ = rt.db.db.Exec(`UPDATE share_user_sessions SET client_ip=? WHERE token_hash=?`, ip, hash)
+	tx, err := rt.db.db.Begin()
+	if err != nil {
+		log.Printf("share users: flush batch begin: %v", err)
+		restoreDirty()
+	} else {
+		failed := false
+		for hash, at := range touched {
+			if _, err := tx.Exec(`UPDATE share_user_sessions SET last_seen_at=? WHERE token_hash=?`, at.UTC().Format("2006-01-02 15:04:05"), hash); err != nil {
+				log.Printf("share users: flush last_seen batch: %v", err)
+				failed = true
+				break
+			}
+		}
+		if !failed {
+			for hash, ip := range dirtyIPs {
+				if _, err := tx.Exec(`UPDATE share_user_sessions SET client_ip=? WHERE token_hash=?`, ip, hash); err != nil {
+					log.Printf("share users: flush client ip batch: %v", err)
+					failed = true
+					break
+				}
+			}
+		}
+		if failed {
+			if rbErr := tx.Rollback(); rbErr != nil {
+				log.Printf("share users: flush batch rollback: %v", rbErr)
+			}
+			restoreDirty()
+		} else if err := tx.Commit(); err != nil {
+			log.Printf("share users: flush batch commit: %v", err)
+			if rbErr := tx.Rollback(); rbErr != nil {
+				log.Printf("share users: flush batch rollback after commit error: %v", rbErr)
+			}
+			restoreDirty()
+		}
 	}
+	rt.mu.Lock()
+	nowSweep := time.Now()
+	for hash, act := range rt.activity {
+		if act.activeStreams > 0 && !act.activeStreamsSince.IsZero() && nowSweep.Sub(act.activeStreamsSince) > 12*time.Hour {
+			log.Printf("share users: active stream watchdog reset session %.8s after 12h", hash)
+			act.activeStreams = 0
+			act.activeStreamsSince = time.Time{}
+		}
+	}
+	rt.mu.Unlock()
 	rt.applyMonthlyResets(time.Now().In(rt.db.shareLocation()))
 	cutoff := time.Now().Add(-shareRevokedTokenRetention).UTC().Format("2006-01-02 15:04:05")
-	_, _ = rt.db.db.Exec(`DELETE FROM share_revoked_tokens WHERE revoked_at < ?`, cutoff)
+	if _, err := rt.db.db.Exec(`DELETE FROM share_revoked_tokens WHERE revoked_at < ?`, cutoff); err != nil {
+		log.Printf("share users: revoked cleanup: %v", err)
+	}
 	if err := rt.reload(); err != nil {
 		log.Printf("share users: reload: %v", err)
 		return
@@ -3407,11 +3545,15 @@ func (rt *shareUserRuntime) applyMonthlyResets(now time.Time) {
 		var day int
 		var period string
 		if err := rows.Scan(&id, &day, &period); err != nil {
+			log.Printf("share users: monthly reset scan: %v", err)
 			continue
 		}
 		if current, _ := shareResetPeriod(now, day); current != "" && current != period {
 			resets = append(resets, due{id: id, period: current})
 		}
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("share users: monthly reset rows: %v", err)
 	}
 	rows.Close()
 	for _, item := range resets {

@@ -30,6 +30,13 @@ import (
 	"yundu/web"
 )
 
+func init() {
+	// Tests run without JWT_SECRET; production installs always set one.
+	// Treat the test signing secret as configured so credential encryption
+	// (which refuses ephemeral keys) works in tests.
+	jwtSecretEphemeral = false
+}
+
 // Pointer helpers for ShareUserInput literals: the optional fields are
 // pointers, so test literals wrap values with these.
 func strPtr(s string) *string { return &s }
