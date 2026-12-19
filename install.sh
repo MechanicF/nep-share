@@ -125,17 +125,33 @@ ask_yes_no() {
     fi
 }
 
-validate_safe_directory() {
+__validate_dir_candidate() {
     local value="$1" label="$2"
     case "$value" in
         ""|/|/bin|/boot|/dev|/etc|/home|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/usr/local|/var)
             fail "拒绝使用不安全的${label}: ${value:-<empty>}"
             ;;
-        *//*|*/../*|*/..|*/./*|*/.|*$'\n'*|*$'\r'*|*$'\t'*)
+        *[\ %\"\\]*|*//*|*/../*|*/..|*/./*|*/.|*$'\n'*|*$'\r'*|*$'\t'*)
             fail "${label}包含不安全的路径片段: $value"
             ;;
     esac
     [[ "$value" = /* ]] || fail "${label}必须是绝对路径: $value"
+    if [ -d "$value" ]; then
+        if [ -n "$(find "$value" -maxdepth 0 -type d -perm -0002 -print 2>/dev/null)" ]; then
+            fail "${label}不可被其他用户写入: $value"
+        fi
+    fi
+}
+
+validate_safe_directory() {
+    local value="$1" label="$2" resolved
+    __validate_dir_candidate "$value" "$label"
+    if [ -e "$value" ] || [ -L "$value" ]; then
+        resolved=$(cd -- "$value" 2>/dev/null && pwd -P) || resolved="$value"
+        if [ -n "$resolved" ]; then
+            __validate_dir_candidate "$resolved" "${label}（解析后）"
+        fi
+    fi
 }
 
 validate_install_dir() {
@@ -169,6 +185,23 @@ validate_db_path() {
             ;;
     esac
     [[ "$db_path" = /* ]]
+}
+
+validate_db_path_within_data_dir() {
+    local db_path="$1" data_dir_real db_parent_real
+    validate_db_path "$db_path" || return 1
+    if [ -L "$db_path" ]; then
+        return 1
+    fi
+    data_dir_real=$(cd -P -- "$DATA_DIR" 2>/dev/null && pwd -P) || data_dir_real="$DATA_DIR"
+    db_parent_real=$(cd -P -- "$(dirname -- "$db_path")" 2>/dev/null && pwd -P) || return 1
+    case "$db_parent_real/" in
+        "$data_dir_real"/|"$data_dir_real"/*)
+            ;;
+        *)
+            return 1
+            ;;
+    esac
 }
 
 valid_version() {
@@ -854,6 +887,7 @@ env_has_key() {
 install_env_file() {
     local source_file="$1" env_file
     env_file=$(env_file_path) || return 1
+    as_root rm -f -- "${env_file}.new"
     if is_systemd; then
         as_root install -o root -g "$SERVICE_GROUP" -m 0640 "$source_file" "${env_file}.new" || return 1
     else
@@ -864,6 +898,13 @@ install_env_file() {
 
 append_env_default() {
     local key="$1" value="$2" tmp_dir="$3" env_file tmp_file status
+    case "$key" in
+        [A-Z_][A-Z0-9_]*) ;;
+        *) return 1;;
+    esac
+    case "$value" in
+        *$'\n'*|*$'\r'*) return 1;;
+    esac
     env_file=$(env_file_path) || return 1
     if env_has_key "$key"; then
         return 0
@@ -984,6 +1025,20 @@ ensure_dynamic_route_key() {
 
 set_panel_env() {
     local bind_addr="$1" domain="$2" proxies="$3" allow_insecure="$4" tmp_dir="$5" port="${6:-$(read_config_port)}" env_file tmp_file
+    case "$bind_addr" in *$'\n'*|*$'\r'*) return 1;; esac
+    case "$domain" in *$'\n'*|*$'\r'*) return 1;; esac
+    case "$proxies" in *$'\n'*|*$'\r'*) return 1;; esac
+    case "$allow_insecure" in *$'\n'*|*$'\r'*) return 1;; esac
+    if [ -n "$domain" ] && ! valid_domain "$domain"; then
+        return 1
+    fi
+    case "$proxies" in
+        *[^0-9A-Fa-f:.,/\ ]*) return 1;;
+    esac
+    case "$allow_insecure" in
+        true|false|"") ;;
+        *) return 1;;
+    esac
     env_file=$(env_file_path) || return 1
     port=$(normalize_port "$port") || return 1
     tmp_file="${tmp_dir}/panel.env"
@@ -1314,8 +1369,8 @@ LockPersonality=true
 MemoryDenyWriteExecute=true
 RestrictRealtime=true
 RestrictAddressFamilies=${SYSTEMD_RESTRICT_ADDRESS_FAMILIES}
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
-AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 ReadWritePaths=${DATA_DIR}
 LimitNOFILE=65536
 
@@ -2092,6 +2147,7 @@ migrate_managed_nginx_redaction() {
         as_root rm -rf -- "$work_dir"
         return 0
     fi
+    as_root rm -f -- "${NGINX_CONFIG}.new"
     if ! as_root cp -p -- "$NGINX_CONFIG" "${NGINX_CONFIG}.new" \
         || ! as_root cp -- "$migrated" "${NGINX_CONFIG}.new" \
         || ! as_root mv -f -- "${NGINX_CONFIG}.new" "$NGINX_CONFIG"; then
@@ -2246,6 +2302,7 @@ configure_panel_port() {
 
     if [ -n "$domain" ]; then
         config_tmp="${work_dir}/meridian-panel.conf"
+        as_root rm -f -- "${NGINX_CONFIG}.new"
         if ! update_managed_panel_proxy_port "$port" "$config_tmp" \
             || ! as_root install -o root -g root -m 0644 "$config_tmp" "${NGINX_CONFIG}.new" \
             || ! as_root mv -f "${NGINX_CONFIG}.new" "$NGINX_CONFIG" \
@@ -2308,6 +2365,7 @@ configure_panel_domain() {
 
     port=$(read_config_port)
     config_tmp="${work_dir}/meridian-panel.conf"
+    as_root rm -f -- "${NGINX_CONFIG}.new"
     if ! write_panel_nginx_config "$domain" "$port" "$config_tmp" \
         || ! as_root install -d -o root -g root -m 0755 "$(dirname -- "$NGINX_CONFIG")" \
         || ! as_root install -o root -g root -m 0644 "$config_tmp" "${NGINX_CONFIG}.new" \
@@ -2544,8 +2602,10 @@ setup_panel_updater() {
     fi
     bash -n "${tmp_dir}/install.sh" || { rm -rf -- "$tmp_dir"; return 1; }
     as_root install -d -o root -g root -m 0755 /usr/local/libexec/meridian || return 1
+    as_root rm -f -- /usr/local/libexec/meridian/install.sh.new || return 1
     as_root install -o root -g root -m 0755 "${tmp_dir}/install.sh" /usr/local/libexec/meridian/install.sh.new || return 1
     as_root mv -f /usr/local/libexec/meridian/install.sh.new /usr/local/libexec/meridian/install.sh || return 1
+    as_root rm -f -- /usr/local/libexec/meridian/updater.new || return 1
     as_root install -o root -g root -m 0755 "${INSTALL_DIR}/${BIN_NAME}" /usr/local/libexec/meridian/updater.new || return 1
     as_root mv -f /usr/local/libexec/meridian/updater.new /usr/local/libexec/meridian/updater || return 1
     cat > "${tmp_dir}/meridian-updater.service" <<'UNIT'
@@ -2838,6 +2898,7 @@ do_install() {
     fi
     write_systemd_service "$tmp_dir"
     as_root install -d -o root -g "$ROOT_GROUP" -m 0755 "$INSTALL_DIR"
+    as_root rm -f -- "${current_binary}.new"
     as_root install -o root -g "$ROOT_GROUP" -m 0755 "$DOWNLOADED_BINARY" "${current_binary}.new"
     as_root mv -f "${current_binary}.new" "$current_binary"
 
@@ -2936,10 +2997,12 @@ do_update() (
         migrate_update_systemd_service "$tmp_dir" || fail "无法迁移 systemd 服务配置"
     fi
 
+    as_root rm -f -- "${PREVIOUS_BIN}.new"
     if ! as_root install -o root -g "$ROOT_GROUP" -m 0755 "$current_binary" "${PREVIOUS_BIN}.new" \
         || ! as_root mv -f "${PREVIOUS_BIN}.new" "$PREVIOUS_BIN"; then
         fail "无法保留上一版本二进制"
     fi
+    as_root rm -f -- "${current_binary}.new"
     as_root install -o root -g "$ROOT_GROUP" -m 0755 "$DOWNLOADED_BINARY" "${current_binary}.new" \
         || fail "无法暂存新版本二进制"
     UPDATE_BINARY_CHANGED=1
@@ -2975,10 +3038,16 @@ password_byte_length() {
 snapshot_auth_files() {
     local snapshot_dir="$1" db_path="$2" source suffix name
     as_root install -d -o root -g "$ROOT_GROUP" -m 0700 "$snapshot_dir"
+    if as_root test -L "$(env_file_path)"; then
+        return 1
+    fi
     as_root cp -p -- "$(env_file_path)" "${snapshot_dir}/env"
     for suffix in "" "-wal" "-shm" "-journal"; do
         source="${db_path}${suffix}"
         name="db${suffix}"
+        if as_root test -L "$source"; then
+            return 1
+        fi
         if as_root test -e "$source"; then
             as_root cp -p -- "$source" "${snapshot_dir}/${name}"
         fi
@@ -3008,6 +3077,7 @@ restore_auth_snapshot() {
             as_root cp -p -- "$source" "${db_path}${suffix}"
         fi
     done
+    as_root rm -f -- "$(env_file_path)"
     as_root cp -p -- "${snapshot_dir}/env" "$(env_file_path)"
 }
 
@@ -3016,6 +3086,10 @@ fix_database_permissions() {
     for suffix in "" "-wal" "-shm" "-journal"; do
         file="${db_path}${suffix}"
         if as_root test -e "$file"; then
+            if as_root test -L "$file"; then
+                failed=1
+                continue
+            fi
             as_root chown "$SERVICE_USER:$SERVICE_GROUP" "$file" || failed=1
             as_root chmod 0600 "$file" || failed=1
         fi
@@ -3073,8 +3147,7 @@ do_password() {
 
     db_path=$(read_env_value DB_PATH)
     [ -n "$db_path" ] || db_path="${DATA_DIR}/meridian.db"
-    validate_db_path "$db_path" || fail "DB_PATH 不是安全的绝对数据库路径"
-    as_root test -L "$db_path" && fail "拒绝修改符号链接形式的数据库"
+    validate_db_path_within_data_dir "$db_path" || fail "DB_PATH 必须位于数据目录内且不是符号链接: $db_path"
     as_root test -f "$db_path" || fail "数据库不存在: $db_path"
 
     tmp_dir=$(mktemp -d)
@@ -3231,8 +3304,8 @@ LockPersonality=true
 MemoryDenyWriteExecute=true
 RestrictRealtime=true
 RestrictAddressFamilies=${SYSTEMD_RESTRICT_ADDRESS_FAMILIES}
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
-AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 LimitNOFILE=65536
 
 [Install]
@@ -3257,6 +3330,7 @@ name="Meridian Edge Agent"
 description="Meridian Edge Agent (Yundu media relay)"
 command="${AGENT_BIN_DIR}/${BIN_NAME}"
 command_args="agent"
+command_user="${SERVICE_USER}:${SERVICE_GROUP}"
 command_background="yes"
 supervisor="supervise-daemon"
 respawn_delay=3
@@ -3330,11 +3404,21 @@ do_agent() (
         exit 0
     fi
 
-    [[ "$AGENT_MASTER" =~ ^https?://[^[:space:]]+$ ]] \
-        || fail "--master 必须是有效的 http(s):// 主机地址"
+    case "$AGENT_MASTER" in
+        https://*|http://*) ;;
+        *) fail "--master 必须是有效的 http(s):// 主机地址" ;;
+    esac
+    case "$AGENT_MASTER" in
+        *[[:space:]]*|*'"'*|*"'"*|*'#'*|*';'*|*'$'*|*'`'*|*'\'*)
+            fail "--master 包含非法字符" ;;
+    esac
     [[ "$AGENT_NODE_ID" =~ ^[1-9][0-9]*$ ]] \
         || fail "--id 必须是正整数节点 ID"
     [ -n "$AGENT_TOKEN" ] || fail "--token 不能为空"
+    [[ "$AGENT_TOKEN" =~ ^[A-Za-z0-9._~+/=-]+$ ]] \
+        || fail "--token 包含不合法字符"
+    [[ "$AGENT_BIND" =~ ^([0-9A-Fa-f:.]+|localhost)$ ]] \
+        || fail "--bind 格式无效"
     AGENT_PORT=$(normalize_port "$AGENT_PORT") \
         || fail "--port 无效: ${AGENT_PORT}（必须是 1-65535 的整数）"
 
@@ -3347,9 +3431,17 @@ do_agent() (
 
     latest=$(resolve_latest_version)
     download_release_binary "$latest" "$tmp_dir"
-    as_root install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$AGENT_BIN_DIR"
-    as_root install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$DOWNLOADED_BINARY" "${AGENT_BIN_DIR}/${BIN_NAME}.new"
-    as_root mv -f "${AGENT_BIN_DIR}/${BIN_NAME}.new" "${AGENT_BIN_DIR}/${BIN_NAME}"
+    if is_openrc && ! is_systemd; then
+        as_root install -d -o root -g "$ROOT_GROUP" -m 0755 "$AGENT_BIN_DIR"
+        as_root rm -f -- "${AGENT_BIN_DIR}/${BIN_NAME}.new"
+        as_root install -o root -g "$ROOT_GROUP" -m 0755 "$DOWNLOADED_BINARY" "${AGENT_BIN_DIR}/${BIN_NAME}.new"
+        as_root mv -f "${AGENT_BIN_DIR}/${BIN_NAME}.new" "${AGENT_BIN_DIR}/${BIN_NAME}"
+    else
+        as_root install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$AGENT_BIN_DIR"
+        as_root rm -f -- "${AGENT_BIN_DIR}/${BIN_NAME}.new"
+        as_root install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$DOWNLOADED_BINARY" "${AGENT_BIN_DIR}/${BIN_NAME}.new"
+        as_root mv -f "${AGENT_BIN_DIR}/${BIN_NAME}.new" "${AGENT_BIN_DIR}/${BIN_NAME}"
+    fi
 
     as_root install -d -o root -g "$ROOT_GROUP" -m 0700 "$AGENT_CONFIG_DIR"
     env_tmp="${tmp_dir}/agent.env"
