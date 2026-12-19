@@ -7202,7 +7202,8 @@ func TestUpdateTargetAuthorityDoesNotCarryEncryptedHeaders(t *testing.T) {
 			t.Fatalf("freshly entered secret did not bind to new authority: policy=%#v err=%v", policy, err)
 		}
 		oldTarget, _ := normalizeTargetURL(site.TargetURL)
-		if _, err := resolveUpstreamHeaderPolicy(updated.StoredUpstreamHeaders, app.pm.upstreamHeaderKey, oldTarget); err == nil {
+		oldPolicy, err := resolveUpstreamHeaderPolicy(updated.StoredUpstreamHeaders, app.pm.upstreamHeaderKey, oldTarget)
+		if err != nil || oldPolicy.values.Get("X-Origin-Secret") != "" {
 			t.Fatal("new-authority ciphertext unexpectedly decrypted on the old authority")
 		}
 	})
