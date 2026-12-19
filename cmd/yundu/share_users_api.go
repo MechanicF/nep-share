@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -90,14 +91,10 @@ type storedShareUser struct {
 	lastWatchedMS      int64
 }
 
-func (d *DB) getShareUser(id int64) (*storedShareUser, error) {
-	return d.getShareUserWhere(`id=?`, id)
-}
-
-func (d *DB) getShareUserWhere(where string, arg any) (*storedShareUser, error) {
+func (d *DB) queryShareUser(query string, arg any) (*storedShareUser, error) {
 	var item storedShareUser
 	var enabled, isAdmin, allSites int
-	err := d.db.QueryRow(`SELECT id, username, password_ciphertext, route_prefix, note, enabled, is_admin, all_sites, expires_at, traffic_quota, traffic_used, max_devices, max_concurrent_streams, traffic_reset_day, speed_limit, portal_token, danmaku_token, COALESCE(created_at, ''), COALESCE(updated_at, ''), last_watched_at_ms FROM share_users WHERE `+where, arg).
+	err := d.db.QueryRow(query, arg).
 		Scan(&item.ID, &item.Username, &item.passwordCiphertext, &item.RoutePrefix, &item.Note, &enabled, &isAdmin, &allSites, &item.ExpiresAt, &item.TrafficQuota, &item.TrafficUsed, &item.MaxDevices, &item.MaxConcurrentStreams, &item.ResetDay, &item.SpeedLimit, &item.portalToken, &item.danmakuToken, &item.CreatedAt, &item.UpdatedAt, &item.lastWatchedMS)
 	if err != nil {
 		return nil, err
@@ -116,6 +113,25 @@ func (d *DB) getShareUserWhere(where string, arg any) (*storedShareUser, error) 
 	}
 	item.DanmakuSourceIDs = dmIDs
 	return &item, nil
+}
+
+func (d *DB) getShareUser(id int64) (*storedShareUser, error) {
+	return d.queryShareUser(`SELECT id, username, password_ciphertext, route_prefix, note, enabled, is_admin, all_sites, expires_at, traffic_quota, traffic_used, max_devices, max_concurrent_streams, traffic_reset_day, speed_limit, portal_token, danmaku_token, COALESCE(created_at, ''), COALESCE(updated_at, ''), last_watched_at_ms FROM share_users WHERE id=?`, id)
+}
+
+func (d *DB) getShareUserByUsername(username string) (*storedShareUser, error) {
+	return d.queryShareUser(`SELECT id, username, password_ciphertext, route_prefix, note, enabled, is_admin, all_sites, expires_at, traffic_quota, traffic_used, max_devices, max_concurrent_streams, traffic_reset_day, speed_limit, portal_token, danmaku_token, COALESCE(created_at, ''), COALESCE(updated_at, ''), last_watched_at_ms FROM share_users WHERE username=?`, username)
+}
+
+func (d *DB) getShareUserByDanmakuToken(token string) (*storedShareUser, error) {
+	return d.queryShareUser(`SELECT id, username, password_ciphertext, route_prefix, note, enabled, is_admin, all_sites, expires_at, traffic_quota, traffic_used, max_devices, max_concurrent_streams, traffic_reset_day, speed_limit, portal_token, danmaku_token, COALESCE(created_at, ''), COALESCE(updated_at, ''), last_watched_at_ms FROM share_users WHERE danmaku_token=?`, token)
+}
+
+func (d *DB) getAdminShareUser() (*storedShareUser, error) {
+	if d == nil || d.db == nil {
+		return nil, sql.ErrNoRows
+	}
+	return d.queryShareUser(`SELECT id, username, password_ciphertext, route_prefix, note, enabled, is_admin, all_sites, expires_at, traffic_quota, traffic_used, max_devices, max_concurrent_streams, traffic_reset_day, speed_limit, portal_token, danmaku_token, COALESCE(created_at, ''), COALESCE(updated_at, ''), last_watched_at_ms FROM share_users WHERE is_admin=? ORDER BY id ASC LIMIT 1`, 1)
 }
 
 func (d *DB) shareUserSites(id int64) ([]ShareUserSite, error) {
@@ -158,8 +174,11 @@ func validShareUsername(value string) bool {
 	if value == "" || len(value) > 64 {
 		return false
 	}
+	if !utf8.ValidString(value) {
+		return false
+	}
 	for _, r := range value {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return false
 		}
 	}

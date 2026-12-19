@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -668,7 +669,8 @@ func (a *App) handleSiteAccounts(w http.ResponseWriter, r *http.Request, siteID 
 			}
 			item, err := a.db.saveSiteAccount(siteID, 0, input)
 			if err != nil {
-				a.jsonErr(w, 400, err.Error())
+				log.Printf("saveSiteAccount siteID=%d error: %v", siteID, err)
+				a.jsonErr(w, 400, "账号保存失败")
 				return
 			}
 			memo, err := a.db.accountMemo(*item, site.Name)
@@ -760,7 +762,8 @@ func (a *App) handleSiteAccounts(w http.ResponseWriter, r *http.Request, siteID 
 			if errors.Is(err, sql.ErrNoRows) {
 				a.jsonErr(w, 404, "account not found")
 			} else {
-				a.jsonErr(w, 400, err.Error())
+				log.Printf("saveSiteAccount siteID=%d accountID=%d error: %v", siteID, accountID, err)
+				a.jsonErr(w, 400, "账号保存失败")
 			}
 			return
 		}

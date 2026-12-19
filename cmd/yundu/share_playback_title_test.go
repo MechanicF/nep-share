@@ -296,7 +296,7 @@ func TestPlaybackTitleLastWatchedSchemaUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer upgraded.Close()
-	viewer, err := upgraded.getShareUserWhere("username=?", "existing-viewer")
+	viewer, err := upgraded.getShareUserByUsername("existing-viewer")
 	if err != nil {
 		t.Fatal(err)
 	}

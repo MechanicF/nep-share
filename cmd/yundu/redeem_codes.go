@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -207,8 +209,11 @@ func (d *DB) listRedeemCodes() ([]ShareRedeemCode, error) {
 }
 
 func validateRedeemSiteIDs(db *DB, rawIDs []int64) ([]int64, error) {
+	if len(rawIDs) > 100 {
+		return nil, fmt.Errorf("站点数量超过上限 100")
+	}
 	seen := make(map[int64]struct{}, len(rawIDs))
-	valid := make([]int64, 0, len(rawIDs))
+	unique := make([]int64, 0, len(rawIDs))
 	for _, sid := range rawIDs {
 		if sid <= 0 {
 			continue
@@ -216,17 +221,40 @@ func validateRedeemSiteIDs(db *DB, rawIDs []int64) ([]int64, error) {
 		if _, dup := seen[sid]; dup {
 			continue
 		}
-		var exists int
-		if err := db.db.QueryRow(`SELECT COUNT(*) FROM sites WHERE id=?`, sid).Scan(&exists); err != nil {
+		seen[sid] = struct{}{}
+		unique = append(unique, sid)
+	}
+	if len(unique) == 0 {
+		return unique, nil
+	}
+	placeholders := make([]string, len(unique))
+	args := make([]any, len(unique))
+	for i, sid := range unique {
+		placeholders[i] = "?"
+		args[i] = sid
+	}
+	rows, err := db.db.Query(`SELECT id FROM sites WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	existing := make(map[int64]struct{}, len(unique))
+	for rows.Next() {
+		var sid int64
+		if err := rows.Scan(&sid); err != nil {
 			return nil, err
 		}
-		if exists == 0 {
+		existing[sid] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, sid := range unique {
+		if _, ok := existing[sid]; !ok {
 			return nil, fmt.Errorf("站点 #%d 不存在", sid)
 		}
-		seen[sid] = struct{}{}
-		valid = append(valid, sid)
 	}
-	return valid, nil
+	return unique, nil
 }
 
 // GET/POST /api/redeem-codes
@@ -442,6 +470,12 @@ func (a *App) handleShareSelfRedeem(w http.ResponseWriter, r *http.Request, user
 		a.jsonErr(w, http.StatusBadRequest, "请求参数无效")
 		return
 	}
+	clientKey := "redeem-self|" + requestClientKey(r, a.trustedProxies) + "|" + strconv.FormatInt(user.ID, 10)
+	now := time.Now()
+	if allowed, retryAfter := a.limiter().allow(clientKey, now); !allowed {
+		a.authRateLimitErr(w, "操作过于频繁，请稍后再试", retryAfter)
+		return
+	}
 	code := normalizeRedeemCodeText(req.Code)
 	if code == "" || len(code) > 64 {
 		a.jsonErr(w, http.StatusBadRequest, "请输入有效的兑换码")
@@ -461,6 +495,7 @@ func (a *App) handleShareSelfRedeem(w http.ResponseWriter, r *http.Request, user
 	).Scan(&c.ID, &c.Code, &c.Kind, &c.Days, &c.TrafficQuota, &c.ResetDay, &c.MaxDevices, &c.SpeedLimit, &sitesJSON, &c.ExpiresAt, &c.Status)
 	if errors.Is(err, sql.ErrNoRows) {
 		_ = tx.Rollback()
+		a.limiter().recordFailure(clientKey, now)
 		a.jsonErr(w, http.StatusBadRequest, "兑换码无效或不存在")
 		return
 	}
@@ -471,18 +506,20 @@ func (a *App) handleShareSelfRedeem(w http.ResponseWriter, r *http.Request, user
 	}
 	if c.Status != redeemCodeStatusUnused {
 		_ = tx.Rollback()
+		a.limiter().recordFailure(clientKey, now)
 		a.jsonErr(w, http.StatusBadRequest, "该兑换码已被使用或已作废")
 		return
 	}
 	if c.Kind != redeemCodeKindRenew {
 		_ = tx.Rollback()
+		a.limiter().recordFailure(clientKey, now)
 		a.jsonErr(w, http.StatusBadRequest, "这是新账号开号兑换码，请在登录页使用「卡密开号」")
 		return
 	}
-	now := time.Now()
 	if strings.TrimSpace(c.ExpiresAt) != "" {
 		if exp := a.db.shareExpiryTime(c.ExpiresAt); !exp.IsZero() && !now.Before(exp) {
 			_ = tx.Rollback()
+			a.limiter().recordFailure(clientKey, now)
 			a.jsonErr(w, http.StatusBadRequest, "该兑换码已过使用期限")
 			return
 		}
@@ -606,6 +643,7 @@ func (a *App) handleShareSelfRedeem(w http.ResponseWriter, r *http.Request, user
 		return
 	}
 	a.reloadShareUsers()
+	a.limiter().reset(clientKey)
 	updated, err := a.db.getShareUser(user.ID)
 	if err != nil || updated == nil {
 		updated = user
@@ -628,9 +666,12 @@ func validateRedeemUsername(raw string) (string, error) {
 	if username == "" || len([]rune(username)) > 64 {
 		return "", errors.New("用户名需要 1–64 个字符")
 	}
+	if !utf8.ValidString(username) {
+		return "", errors.New("用户名包含非法字符")
+	}
 	for _, r := range username {
-		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return "", errors.New("用户名不能包含空格或控制字符")
+		if unicode.IsControl(r) || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+			return "", errors.New("用户名不能包含空格、控制字符或格式字符")
 		}
 	}
 	return username, nil
@@ -668,14 +709,8 @@ func (a *App) handleRedeemRegister(w http.ResponseWriter, r *http.Request) {
 		a.jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if len([]rune(req.Password)) < 4 || len(req.Password) > 72 {
-		a.jsonErr(w, http.StatusBadRequest, "密码需要 4–72 个字符")
-		return
-	}
-	// Do not allow registering a username that collides with an administrator username.
-	var adminCount int
-	if err := a.db.db.QueryRow(`SELECT COUNT(*) FROM users WHERE username=? COLLATE NOCASE`, username).Scan(&adminCount); err == nil && adminCount > 0 {
-		a.jsonErr(w, http.StatusBadRequest, "该用户名已被占用，请更换")
+	if len([]rune(req.Password)) < 8 || len(req.Password) > 72 {
+		a.jsonErr(w, http.StatusBadRequest, "密码需要 8–72 个字符")
 		return
 	}
 
@@ -745,10 +780,24 @@ func (a *App) handleRedeemRegister(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var dupe int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE username=? COLLATE NOCASE`, username).Scan(&dupe); err != nil {
+		_ = tx.Rollback()
+		a.jsonErr(w, http.StatusInternalServerError, "注册暂时不可用")
+		return
+	}
+	if dupe > 0 {
+		_ = tx.Rollback()
+		a.limiter().recordFailure(client, now)
+		a.jsonErr(w, http.StatusBadRequest, "该用户名已被占用，请更换")
+		return
+	}
+
 	routePrefix, err := a.generateUniqueShareRoutePrefix(tx)
 	if err != nil {
 		_ = tx.Rollback()
-		a.jsonErr(w, http.StatusInternalServerError, err.Error())
+		log.Printf("generateUniqueShareRoutePrefix failed: %v", err)
+		a.jsonErr(w, http.StatusInternalServerError, "创建账号失败")
 		return
 	}
 	portalToken, err := newSharePortalToken()

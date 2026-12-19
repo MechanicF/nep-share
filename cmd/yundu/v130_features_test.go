@@ -587,9 +587,9 @@ func TestRedeemRegisterWithoutSitesDefaultsToEMOS(t *testing.T) {
 	if regRec.Code != http.StatusCreated {
 		t.Fatalf("register status=%d body=%s", regRec.Code, regRec.Body.String())
 	}
-	user, err := app.db.getShareUserWhere("username=?", "emosfan")
+	user, err := app.db.getShareUserByUsername("emosfan")
 	if err != nil {
-		t.Fatalf("getShareUserWhere: %v", err)
+		t.Fatalf("getShareUserByUsername: %v", err)
 	}
 	if len(user.Sites) != 1 || user.Sites[0].SiteID != emos.ID {
 		t.Fatalf("new account sites = %+v, want only EMOS (site %d)", user.Sites, emos.ID)

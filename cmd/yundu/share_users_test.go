@@ -421,8 +421,8 @@ func TestShareSelfServiceLoginViewAndPasswordChange(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	app.handleShareSelfLogin(recorder, shareSelfRequest(http.MethodPost, "/api/me/login", `{"username":"nobody","password":"x"}`, nil))
-	if recorder.Code != http.StatusNotFound {
-		t.Fatalf("unknown account status = %d", recorder.Code)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown account status = %d, want unified 401", recorder.Code)
 	}
 	recorder = httptest.NewRecorder()
 	app.handleShareSelfLogin(recorder, shareSelfRequest(http.MethodPost, "/api/me/login", `{"username":"friend","password":"wrong"}`, nil))

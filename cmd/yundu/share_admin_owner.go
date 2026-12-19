@@ -139,13 +139,6 @@ func (d *DB) syncAllSitesShareUsers() error {
 	return tx.Commit()
 }
 
-func (d *DB) getAdminShareUser() (*storedShareUser, error) {
-	if d == nil || d.db == nil {
-		return nil, sql.ErrNoRows
-	}
-	return d.getShareUserWhere(`is_admin=? ORDER BY id ASC LIMIT 1`, 1)
-}
-
 func (d *DB) primaryAdminUsername() string {
 	if d == nil || d.db == nil {
 		return ""

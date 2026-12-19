@@ -701,7 +701,7 @@ func (a *App) handleDanmakuProxy(w http.ResponseWriter, r *http.Request) {
 		restPath = "/" + tail
 	}
 
-	user, err := a.db.getShareUserWhere(`danmaku_token=?`, token)
+	user, err := a.db.getShareUserByDanmakuToken(token)
 	if err != nil {
 		a.jsonErr(w, http.StatusForbidden, "弹幕凭证无效或已重置")
 		return

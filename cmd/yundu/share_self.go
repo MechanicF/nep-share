@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -115,22 +116,26 @@ func (a *App) handleShareSelfLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := strings.TrimSpace(req.Username)
-	var id int64
-	var hash string
-	err := a.db.db.QueryRow(`SELECT id, password_hash FROM share_users WHERE username=? COLLATE NOCASE`, username).Scan(&id, &hash)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Not a share account: the login page then tries the administrator login.
-		a.jsonResponse(w, http.StatusNotFound, map[string]any{"error": "not a share account", "share_account": false})
-		return
-	}
-	if err != nil {
-		a.jsonErr(w, http.StatusInternalServerError, "登录暂时不可用")
-		return
-	}
 	client := "share|" + requestClientKey(r, a.trustedProxies)
 	now := time.Now()
 	if allowed, retryAfter := a.limiter().allow(client, now); !allowed {
 		a.authRateLimitErr(w, "登录失败次数过多，请稍后再试", retryAfter)
+		return
+	}
+	var id int64
+	var hash string
+	err := a.db.db.QueryRow(`SELECT id, password_hash FROM share_users WHERE username=? COLLATE NOCASE`, username).Scan(&id, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = bcrypt.CompareHashAndPassword(invalidUserPasswordHash, []byte(req.Password))
+		if blocked, retryAfter := a.limiter().recordFailure(client, now); blocked {
+			a.authRateLimitErr(w, "登录失败次数过多，请稍后再试", retryAfter)
+			return
+		}
+		a.jsonErr(w, http.StatusUnauthorized, "用户名或密码错误")
+		return
+	}
+	if err != nil {
+		a.jsonErr(w, http.StatusInternalServerError, "登录暂时不可用")
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil {
@@ -352,13 +357,23 @@ func (a *App) handleShareSelf(w http.ResponseWriter, r *http.Request) {
 			a.jsonErr(w, http.StatusBadRequest, "invalid request")
 			return
 		}
+		client := "share-pw|" + requestClientKey(r, a.trustedProxies) + "|" + strconv.FormatInt(user.ID, 10)
+		now := time.Now()
+		if allowed, retryAfter := a.limiter().allow(client, now); !allowed {
+			a.authRateLimitErr(w, "操作过于频繁，请稍后再试", retryAfter)
+			return
+		}
 		var hash string
 		if err := a.db.db.QueryRow(`SELECT password_hash FROM share_users WHERE id=?`, user.ID).Scan(&hash); err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Current)) != nil {
+			if blocked, retryAfter := a.limiter().recordFailure(client, now); blocked {
+				a.authRateLimitErr(w, "操作过于频繁，请稍后再试", retryAfter)
+				return
+			}
 			a.jsonErr(w, http.StatusBadRequest, "当前密码不正确")
 			return
 		}
-		if len([]rune(req.Next)) < 4 || len(req.Next) > 72 {
-			a.jsonErr(w, http.StatusBadRequest, "新密码需要 4–72 个字符")
+		if len([]rune(req.Next)) < 8 || len(req.Next) > 72 {
+			a.jsonErr(w, http.StatusBadRequest, "新密码需要 8–72 个字符")
 			return
 		}
 		newHash, err := bcrypt.GenerateFromPassword([]byte(req.Next), bcrypt.DefaultCost)
@@ -377,7 +392,11 @@ func (a *App) handleShareSelf(w http.ResponseWriter, r *http.Request) {
 		}
 		a.reloadShareUsers()
 		if a.pm != nil && a.pm.shares != nil {
-			_, _ = a.pm.shares.revokeSessions(user.ID, 0, nil)
+			if _, err := a.pm.shares.revokeSessions(user.ID, 0, nil); err != nil {
+				log.Printf("revoke share sessions after password change for user %d failed: %v", user.ID, err)
+				a.jsonErr(w, http.StatusInternalServerError, "密码已修改，但旧设备会话撤销失败，请手动下线设备")
+				return
+			}
 		}
 		// Keep this browser signed in with the new password.
 		a.setShareSessionCookie(w, r, signShareSession(user.ID, string(newHash), time.Now()), int(shareSessionDuration.Seconds()))
