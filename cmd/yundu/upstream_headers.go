@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,6 +32,7 @@ type UpstreamHeaderInput struct {
 type storedUpstreamHeader struct {
 	Name       string `json:"name"`
 	Ciphertext string `json:"ciphertext"`
+	Authority  string `json:"authority,omitempty"`
 }
 
 type upstreamHeaderPolicy struct {
@@ -246,7 +248,15 @@ func mergeUpstreamHeaders(existingRaw string, requested []UpstreamHeaderInput, k
 			if !ok {
 				return "", fmt.Errorf("a value is required for new upstream header %s", name)
 			}
-			merged = append(merged, storedUpstreamHeader{Name: name, Ciphertext: old.Ciphertext})
+			if old.Authority != "" && old.Authority != authority {
+				return "", fmt.Errorf("please re-enter value for upstream header %s", name)
+			}
+			if old.Authority == "" {
+				if _, err := decryptUpstreamHeaderValue(name, old.Ciphertext, authority, key); err != nil {
+					return "", fmt.Errorf("please re-enter value for upstream header %s", name)
+				}
+			}
+			merged = append(merged, storedUpstreamHeader{Name: name, Ciphertext: old.Ciphertext, Authority: authority})
 			continue
 		}
 		value, err = normalizeUpstreamHeaderValue(value)
@@ -257,7 +267,7 @@ func mergeUpstreamHeaders(existingRaw string, requested []UpstreamHeaderInput, k
 		if err != nil {
 			return "", err
 		}
-		merged = append(merged, storedUpstreamHeader{Name: name, Ciphertext: ciphertext})
+		merged = append(merged, storedUpstreamHeader{Name: name, Ciphertext: ciphertext, Authority: authority})
 	}
 	raw, err := json.Marshal(merged)
 	if err != nil {
@@ -275,11 +285,13 @@ func resolveUpstreamHeaderPolicy(raw string, key []byte, target *url.URL) (upstr
 	for _, header := range stored {
 		value, err := decryptUpstreamHeaderValue(header.Name, header.Ciphertext, policy.authority, key)
 		if err != nil {
-			return upstreamHeaderPolicy{}, fmt.Errorf("resolve upstream header %s: %w", header.Name, err)
+			log.Printf("resolve upstream header %s: %v", header.Name, err)
+			continue
 		}
 		value, err = normalizeUpstreamHeaderValue(value)
 		if err != nil {
-			return upstreamHeaderPolicy{}, fmt.Errorf("resolve upstream header %s: %w", header.Name, err)
+			log.Printf("resolve upstream header %s: %v", header.Name, err)
+			continue
 		}
 		policy.values.Set(header.Name, value)
 	}

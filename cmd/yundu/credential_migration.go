@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"log"
+)
 
 // migrateStoredCredentialCiphertexts upgrades PR #50 credentials that were
 // derived from JWT_SECRET to the dedicated MERIDIAN_SECRET_KEY. It never
@@ -17,14 +20,18 @@ func migrateStoredCredentialCiphertexts(db *DB) error {
 		if _, err := decryptPanelACMETokenWithSecret(panelCipher, meridianSecretKey); err != nil {
 			plain, legacyErr := decryptPanelACMETokenWithSecret(panelCipher, jwtSecret)
 			if legacyErr != nil {
-				return fmt.Errorf("decrypt legacy panel credential: %w", legacyErr)
-			}
-			ciphertext, encErr := encryptPanelACMETokenWithSecret(plain, meridianSecretKey)
-			if encErr != nil {
-				return fmt.Errorf("re-encrypt panel credential: %w", encErr)
-			}
-			if _, err := db.db.Exec("UPDATE panel_settings SET acme_token_ciphertext=? WHERE id=1", ciphertext); err != nil {
-				return fmt.Errorf("store migrated panel credential: %w", err)
+				log.Printf("panel ACME credential ciphertext cannot be decrypted; clearing stored value")
+				if _, dbErr := db.db.Exec("UPDATE panel_settings SET acme_token_ciphertext='' WHERE id=1"); dbErr != nil {
+					return fmt.Errorf("clear undecryptable panel credential: %w", dbErr)
+				}
+			} else {
+				ciphertext, encErr := encryptPanelACMETokenWithSecret(plain, meridianSecretKey)
+				if encErr != nil {
+					return fmt.Errorf("re-encrypt panel credential: %w", encErr)
+				}
+				if _, err := db.db.Exec("UPDATE panel_settings SET acme_token_ciphertext=? WHERE id=1", ciphertext); err != nil {
+					return fmt.Errorf("store migrated panel credential: %w", err)
+				}
 			}
 		}
 	}
@@ -37,14 +44,18 @@ func migrateStoredCredentialCiphertexts(db *DB) error {
 		if _, err := decryptTelegramBotTokenWithSecret(telegramCipher, meridianSecretKey); err != nil {
 			plain, legacyErr := decryptTelegramBotTokenWithSecret(telegramCipher, jwtSecret)
 			if legacyErr != nil {
-				return fmt.Errorf("decrypt legacy Telegram credential: %w", legacyErr)
-			}
-			ciphertext, encErr := encryptTelegramBotTokenWithSecret(plain, meridianSecretKey)
-			if encErr != nil {
-				return fmt.Errorf("re-encrypt Telegram credential: %w", encErr)
-			}
-			if _, err := db.db.Exec("UPDATE telegram_report_settings SET bot_token_ciphertext=? WHERE id=1", ciphertext); err != nil {
-				return fmt.Errorf("store migrated Telegram credential: %w", err)
+				log.Printf("Telegram bot token ciphertext cannot be decrypted; clearing stored value")
+				if _, dbErr := db.db.Exec("UPDATE telegram_report_settings SET bot_token_ciphertext='' WHERE id=1"); dbErr != nil {
+					return fmt.Errorf("clear undecryptable Telegram credential: %w", dbErr)
+				}
+			} else {
+				ciphertext, encErr := encryptTelegramBotTokenWithSecret(plain, meridianSecretKey)
+				if encErr != nil {
+					return fmt.Errorf("re-encrypt Telegram credential: %w", encErr)
+				}
+				if _, err := db.db.Exec("UPDATE telegram_report_settings SET bot_token_ciphertext=? WHERE id=1", ciphertext); err != nil {
+					return fmt.Errorf("store migrated Telegram credential: %w", err)
+				}
 			}
 		}
 	}

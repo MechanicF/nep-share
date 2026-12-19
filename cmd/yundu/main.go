@@ -50,6 +50,9 @@ func main() {
 	dbPath := "meridian.db"
 	if jwtSecretEphemeral {
 		log.Printf("JWT_SECRET not set; generated an ephemeral signing secret for this process. Set JWT_SECRET explicitly for stable sessions.")
+		if !meridianSecretKeyConfigured {
+			log.Printf("MERIDIAN_SECRET_KEY not set; stored credentials are encrypted with JWT_SECRET-derived key. Set MERIDIAN_SECRET_KEY to use an independent key.")
+		}
 	}
 
 	if v := os.Getenv("PORT"); v != "" {

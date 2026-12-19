@@ -111,6 +111,9 @@ func validateNewSiteAccounts(accounts []SiteAccountInput) error {
 }
 
 func encryptSiteAccountSecret(value string) (string, error) {
+	if value != "" && storedCredentialSecretEphemeral() {
+		return "", errors.New("未配置 JWT_SECRET 或 MERIDIAN_SECRET_KEY，请在配置后重试")
+	}
 	return encryptSiteAccountSecretWithSecret(value, activeStoredCredentialSecret())
 }
 
@@ -215,6 +218,9 @@ func normalizeSiteAccountInput(input SiteAccountInput, existing *storedSiteAccou
 	}
 	if len(input.AccountName) > 128 || len(input.Username) > 128 || len(input.Note) > 2000 {
 		return SiteAccountInput{}, errors.New("账号名称、用户名或备注过长")
+	}
+	if len(input.Password) > 512 || len(input.SecurityPassword) > 512 {
+		return SiteAccountInput{}, errors.New("密码或安全密码过长")
 	}
 	return input, nil
 }
@@ -619,14 +625,6 @@ func (d *DB) listAccountReminderRecords(siteID, accountID int64) ([]accountRemin
 		result = append(result, item)
 	}
 	return result, rows.Err()
-}
-
-func accountMemo(item storedSiteAccount, name string) (siteAccountMemo, error) {
-	plain, err := accountPlaintext(item)
-	if err != nil {
-		return siteAccountMemo{}, err
-	}
-	return siteAccountMemo{publicSiteAccount(item, name), plain.Password, plain.SecurityPassword}, nil
 }
 
 func (d *DB) accountMemo(item storedSiteAccount, name string) (siteAccountMemo, error) {
