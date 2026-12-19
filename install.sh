@@ -3387,7 +3387,7 @@ ENVEOF
             fail "从机 Agent 启动失败，请检查 /var/log/${AGENT_SERVICE_NAME}.log"
         fi
     else
-        ok "二进制与配置已就绪，请手动运行: ${AGENT_BIN_DIR}/${BIN_NAME} agent --master ${AGENT_MASTER} --id ${AGENT_NODE_ID} --port ${AGENT_PORT} --token <TOKEN>"
+        ok "二进制与配置已就绪，请手动运行: YUNDU_NODE_TOKEN=<TOKEN> ${AGENT_BIN_DIR}/${BIN_NAME} agent --master ${AGENT_MASTER} --id ${AGENT_NODE_ID} --port ${AGENT_PORT}"
     fi
 )
 

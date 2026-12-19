@@ -55,6 +55,27 @@ func firstNonEmptyEnv(keys ...string) string {
 	return ""
 }
 
+func masterURLIsInsecure(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback()
+	}
+	return true
+}
+
 func runEdgeAgentCommand(args []string) error {
 	cfg := edgeAgentConfig{
 		MasterURL: firstNonEmptyEnv("YUNDU_MASTER_URL", "AGENT_MASTER"),
@@ -91,11 +112,7 @@ func runEdgeAgentCommand(args []string) error {
 			cfg.NodeID = id
 			i++
 		case "--token":
-			if i+1 >= len(args) {
-				return errors.New("--token requires a node token")
-			}
-			cfg.Token = strings.TrimSpace(args[i+1])
-			i++
+			return errors.New("--token 已移除，请通过环境变量 YUNDU_NODE_TOKEN 传入节点密钥")
 		case "--port", "-p":
 			if i+1 >= len(args) {
 				return errors.New("--port requires a port number")
@@ -117,7 +134,7 @@ func runEdgeAgentCommand(args []string) error {
 		}
 	}
 	if cfg.MasterURL == "" || cfg.NodeID <= 0 || cfg.Token == "" {
-		return errors.New("usage: meridian agent --master <url> --id <node-id> --token <token> [--port 19090] [--bind 0.0.0.0]")
+		return errors.New("usage: meridian agent --master <url> --id <node-id> [--port 19090] [--bind 0.0.0.0] (节点密钥通过环境变量 YUNDU_NODE_TOKEN 传入)")
 	}
 	parsedMaster, err := normalizeTargetURL(cfg.MasterURL)
 	if err != nil {
@@ -127,13 +144,19 @@ func runEdgeAgentCommand(args []string) error {
 	if cfg.Port < 1 || cfg.Port > 65535 {
 		return errors.New("port must be between 1 and 65535")
 	}
+	if masterURLIsInsecure(cfg.MasterURL) {
+		log.Printf("警告：与 Master 使用明文 HTTP 通信，存在密钥与证书泄露风险：%s", cfg.MasterURL)
+	}
 
 	agent := newEdgeAgent(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	// Perform initial heartbeat (best-effort) so TLS cert is loaded right away if available.
-	_ = agent.sendHeartbeat(ctx)
+	if err := agent.sendHeartbeat(ctx); err != nil {
+		log.Printf("edge agent initial heartbeat failed: %v", err)
+		agent.nodeEnabled.Store(false)
+	}
 
 	listenAddr := fmt.Sprintf(":%d", cfg.Port)
 	if cfg.BindAddr != "" {
@@ -258,15 +281,15 @@ type agentTrafficAccum struct {
 }
 
 type edgeAgent struct {
-	cfg            edgeAgentConfig
-	startedAt      time.Time
-	instanceID     string
-	masterClient   *http.Client
-	upstreamClient *http.Client
-	egressClient   *http.Client
-	nodeEnabled    atomic.Bool
-	activeStreams  atomic.Int64
-	windowBytes    atomic.Int64
+	cfg             edgeAgentConfig
+	startedAt       time.Time
+	instanceID      string
+	masterClient    *http.Client
+	upstreamClient  *http.Client
+	egressClient    *http.Client
+	nodeEnabled     atomic.Bool
+	activeStreams   atomic.Int64
+	windowBytes     atomic.Int64
 	orderPlaybackMu sync.Mutex
 	orderPlaybacks  map[edgeOrderPlaybackKey]edgeOrderPlayback
 
@@ -280,13 +303,13 @@ type edgeAgent struct {
 	limiters     map[int64]*shareRateLimiter
 	speedLimits  map[int64]int
 
-	trafficMu                   sync.Mutex
-	traffic                     map[agentTrafficKey]*agentTrafficAccum
-	pendingTrafficBatchID       string
-	pendingTrafficBatchReports  []agentTrafficReport
-	trafficBatchSeq             uint64
-	masterSupportsTrafficBatch  atomic.Bool
-	flushCh                     chan struct{}
+	trafficMu                  sync.Mutex
+	traffic                    map[agentTrafficKey]*agentTrafficAccum
+	pendingTrafficBatchID      string
+	pendingTrafficBatchReports []agentTrafficReport
+	trafficBatchSeq            uint64
+	masterSupportsTrafficBatch atomic.Bool
+	flushCh                    chan struct{}
 
 	ipMismatchMu sync.Mutex
 	ipMismatches []agentIPMismatchEvent
@@ -395,20 +418,20 @@ func newEdgeAgent(cfg edgeAgentConfig) *edgeAgent {
 				return http.ErrUseLastResponse
 			},
 		},
-		blockedUsers:      make(map[int64]bool),
-		revoked:           make(map[string]bool),
-		limiters:          make(map[int64]*shareRateLimiter),
-		speedLimits:       make(map[int64]int),
-		traffic:           make(map[agentTrafficKey]*agentTrafficAccum),
-		flushCh:           make(chan struct{}, 1),
+		blockedUsers:        make(map[int64]bool),
+		revoked:             make(map[string]bool),
+		limiters:            make(map[int64]*shareRateLimiter),
+		speedLimits:         make(map[int64]int),
+		traffic:             make(map[agentTrafficKey]*agentTrafficAccum),
+		flushCh:             make(chan struct{}, 1),
 		latencies:           make(map[int64]int),
 		probeNowCh:          make(chan struct{}, 1),
 		ispProbeMode:        edgeProbeModeTCP,
 		ispProbeIntervalSec: defaultISPProbeIntervalSec,
 		ispProbeTriggerCh:   make(chan bool, 1),
 		speedtestNotifyCh:   make(chan struct{}, 1),
-		directBudgets:     make(map[string]directStreamBudget),
-		restartCh:         make(chan struct{}),
+		directBudgets:       make(map[string]directStreamBudget),
+		restartCh:           make(chan struct{}),
 	}
 	agent.lastWindowAt.Store(time.Now().UnixNano())
 	agent.nodeEnabled.Store(true)
@@ -520,33 +543,41 @@ func (a *edgeAgent) triggerFlush() {
 }
 
 func (a *edgeAgent) heartbeatLoop(ctx context.Context) {
-	backoff := time.Second
-	ticker := time.NewTicker(edgeAgentHeartbeatInterval)
-	defer ticker.Stop()
+	backoff := 5 * time.Second
+	timer := time.NewTimer(edgeAgentHeartbeatInterval)
+	defer timer.Stop()
 	lastFlush := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			if err := a.sendHeartbeat(ctx); err != nil {
 				log.Printf("edge agent heartbeat failed: %v", err)
-				if backoff < 30*time.Second {
+				timer.Reset(backoff)
+				if backoff < 60*time.Second {
 					backoff *= 2
+				} else {
+					backoff = 60 * time.Second
 				}
 			} else {
-				backoff = time.Second
+				backoff = 5 * time.Second
 				lastFlush = time.Now()
+				timer.Reset(edgeAgentHeartbeatInterval)
 			}
 		case <-a.flushCh:
 			if time.Since(lastFlush) < time.Second {
 				continue
 			}
-			if err := a.sendHeartbeat(ctx); err == nil {
+			if err := a.sendHeartbeat(ctx); err != nil {
+				log.Printf("edge agent flush heartbeat failed: %v", err)
+			} else {
 				lastFlush = time.Now()
 			}
 		case <-a.speedtestNotifyCh:
-			if err := a.sendHeartbeat(ctx); err == nil {
+			if err := a.sendHeartbeat(ctx); err != nil {
+				log.Printf("edge agent speedtest notify heartbeat failed: %v", err)
+			} else {
 				lastFlush = time.Now()
 			}
 		}
@@ -590,6 +621,7 @@ func (a *edgeAgent) ackSpeedtestProgress(sent *agentSpeedtestProgress, ackID str
 
 func (a *edgeAgent) handleSpeedtestDirective(parentCtx context.Context, task *agentSpeedtestTask, cancelID string) {
 	var cancelFn context.CancelFunc
+	var oldCancel context.CancelFunc
 	var startTask *agentSpeedtestTask
 	var taskCtx context.Context
 
@@ -602,6 +634,7 @@ func (a *edgeAgent) handleSpeedtestDirective(parentCtx context.Context, task *ag
 		task.TaskID != a.speedtestActiveID &&
 		task.TaskID != a.speedtestLastDoneID &&
 		a.speedtestActiveID == "" {
+		oldCancel = a.speedtestCancel
 		taskCtx, a.speedtestCancel = context.WithCancel(parentCtx)
 		a.speedtestActiveID = task.TaskID
 		cp := agentSpeedtestTask{
@@ -613,6 +646,9 @@ func (a *edgeAgent) handleSpeedtestDirective(parentCtx context.Context, task *ag
 	}
 	a.speedtestMu.Unlock()
 
+	if oldCancel != nil {
+		oldCancel()
+	}
 	if cancelFn != nil {
 		cancelFn()
 	}
@@ -711,9 +747,13 @@ func (a *edgeAgent) runSpeedtestTask(ctx context.Context, task agentSpeedtestTas
 	}
 	a.speedtestActiveID = ""
 	a.speedtestLastDoneID = task.TaskID
+	cancelFn := a.speedtestCancel
 	a.speedtestCancel = nil
 	a.speedtestMu.Unlock()
 
+	if cancelFn != nil {
+		cancelFn()
+	}
 	a.triggerSpeedtestNotify()
 }
 
@@ -866,6 +906,7 @@ func (a *edgeAgent) sendHeartbeat(ctx context.Context) error {
 	}
 	var reply agentHeartbeatResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&reply); err != nil {
+		a.restoreIPMismatchEvents(ipMismatches)
 		return err
 	}
 	masterSupportsBatch := strings.TrimSpace(resp.Header.Get(edgeMasterTrafficBatchAckHeader)) == "1" || reply.TrafficBatchAckSupported
@@ -911,7 +952,9 @@ func (a *edgeAgent) sendHeartbeat(ctx context.Context) error {
 	a.policyMu.Unlock()
 
 	if reply.TLSCertPEM != "" && reply.TLSKeyPEM != "" {
-		if pair, err := tls.X509KeyPair([]byte(reply.TLSCertPEM), []byte(reply.TLSKeyPEM)); err == nil {
+		if masterURLIsInsecure(a.cfg.MasterURL) {
+			log.Printf("edge agent: 跳过 TLS 证书下发，因为与 Master 使用明文 HTTP 通信")
+		} else if pair, err := tls.X509KeyPair([]byte(reply.TLSCertPEM), []byte(reply.TLSKeyPEM)); err == nil {
 			a.certMu.Lock()
 			a.cert = &pair
 			a.certFingerprint = reply.CertFingerprint
@@ -1011,7 +1054,11 @@ func (a *edgeAgent) handleSpeedtestDirectRequest(w http.ResponseWriter, r *http.
 			return
 		}
 	}
-	serveSpeedtestByteStream(w, r, ticket.MaxBytes)
+	maxBytes := ticket.MaxBytes
+	if maxBytes <= 0 || maxBytes > maxDirectStreamBytes {
+		maxBytes = maxDirectStreamBytes
+	}
+	serveSpeedtestByteStream(w, r, maxBytes)
 }
 
 const edgeSpeedtestDirectErrorHTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>直连测速</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1115;color:#e5e7eb;font:14px/1.6 system-ui,-apple-system,sans-serif}.card{max-width:360px;padding:20px 24px;border:1px solid #262b36;border-radius:12px;background:#171a21;text-align:center}p{margin:8px 0 0;color:#9ca3af}</style></head><body><div class="card"><strong>测速链接已失效</strong><p>请返回云渡面板重新发起本机直测。</p></div></body></html>`
@@ -1339,10 +1386,10 @@ func (a *edgeAgent) handler() http.Handler {
 		default:
 			expectedIP := normalizeRawIPString(ticket.ClientIP)
 			peerIP := a.clientPeerIP(r)
-				a.recordIPMismatch(ticket.ShareUserID, ticket.SiteID, expectedIP, peerIP)
+			a.recordIPMismatch(ticket.ShareUserID, ticket.SiteID, expectedIP, peerIP)
 			log.Printf("edge agent: rejected stream (client IP mismatch: ticket=%s peer=%s user=%d reason=%s)", expectedIP, peerIP, ticket.ShareUserID, verdict)
 			writeShareJSONError(w, http.StatusForbidden, edgeClientIPRejectionMessage(verdict))
-				return
+			return
 		}
 
 		var targetURL *url.URL
@@ -1526,11 +1573,45 @@ func (a *edgeAgent) fetchUpstream(ctx context.Context, inbound *http.Request, in
 		if parseErr != nil || (next.Scheme != "http" && next.Scheme != "https") || next.Host == "" {
 			return resp, nil
 		}
+		if redirectHostKey(next) != originAuthority && !edgeRedirectTargetAllowed(ctx, next, initialURL) {
+			return resp, nil
+		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		currentURL = next
 	}
 	return nil, errors.New("too many upstream redirects")
+}
+
+func edgeRedirectTargetAllowed(ctx context.Context, next *url.URL, origin *url.URL) bool {
+	if redirectHostKey(next) == redirectHostKey(origin) {
+		return true
+	}
+	// A ticket-authorized origin that is itself a private/loopback IP literal
+	// (LAN Emby) may redirect within the same private trust domain; a public
+	// origin must never bounce the agent into private address space.
+	if originIP := net.ParseIP(strings.TrimSpace(origin.Hostname())); originIP != nil &&
+		(originIP.IsLoopback() || originIP.IsPrivate() || originIP.IsLinkLocalUnicast()) {
+		return true
+	}
+	host := strings.ToLower(strings.TrimSpace(next.Hostname()))
+	if host == "" || host == "localhost" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsUnspecified()
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		ip := addr.IP
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return false
+		}
+	}
+	return true
 }
 
 type transportCloserBody struct {
@@ -1724,12 +1805,19 @@ func isEdgeRedirectStatus(code int) bool {
 }
 
 func isSensitiveEdgeRedirectHeader(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "authorization", "cookie", "x-emby-authorization", "x-emby-token", "x-mediabrowser-token":
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch n {
+	case "authorization", "cookie", "x-emby-authorization", "x-emby-token", "x-mediabrowser-token",
+		"x-api-key", "api-key", "x-auth-token", "auth-token", "x-access-token", "access-token",
+		"proxy-authorization", "x-amz-security-token", "x-yundu-node-token":
 		return true
-	default:
-		return false
 	}
+	for _, s := range []string{"token", "secret", "password", "api-key", "apikey"} {
+		if strings.Contains(n, s) {
+			return true
+		}
+	}
+	return false
 }
 
 func copyAgentResponseHeaders(dst, src http.Header) {
@@ -1935,10 +2023,16 @@ func (a *edgeAgent) handleEgressWebSocket(w http.ResponseWriter, r *http.Request
 	defer upstreamConn.Close()
 
 	if err := upstreamConn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		log.Printf("edge agent egress ws set write deadline error: %v", err)
+		w.Header().Set(edgeEgressMarkerHeader, "1")
+		writeShareJSONError(w, http.StatusBadGateway, "上游 WebSocket 暂不可用")
 		return
 	}
 	reqLine := fmt.Sprintf("%s %s HTTP/1.1\r\n", r.Method, target.RequestURI())
 	if _, err := io.WriteString(upstreamConn, reqLine); err != nil { // #nosec G705 -- method and RequestURI are validated by net/http and url.Parse.
+		log.Printf("edge agent egress ws write request line error: %v", err)
+		w.Header().Set(edgeEgressMarkerHeader, "1")
+		writeShareJSONError(w, http.StatusBadGateway, "上游 WebSocket 暂不可用")
 		return
 	}
 	outHeader := r.Header.Clone()
@@ -1949,15 +2043,27 @@ func (a *edgeAgent) handleEgressWebSocket(w http.ResponseWriter, r *http.Request
 	}
 	outHeader.Set("Host", upstreamHost)
 	if err := outHeader.Write(upstreamConn); err != nil {
+		log.Printf("edge agent egress ws write headers error: %v", err)
+		w.Header().Set(edgeEgressMarkerHeader, "1")
+		writeShareJSONError(w, http.StatusBadGateway, "上游 WebSocket 暂不可用")
 		return
 	}
 	if _, err := io.WriteString(upstreamConn, "\r\n"); err != nil {
+		log.Printf("edge agent egress ws write headers terminator error: %v", err)
+		w.Header().Set(edgeEgressMarkerHeader, "1")
+		writeShareJSONError(w, http.StatusBadGateway, "上游 WebSocket 暂不可用")
 		return
 	}
 	if err := upstreamConn.SetWriteDeadline(time.Time{}); err != nil {
+		log.Printf("edge agent egress ws clear write deadline error: %v", err)
+		w.Header().Set(edgeEgressMarkerHeader, "1")
+		writeShareJSONError(w, http.StatusBadGateway, "上游 WebSocket 暂不可用")
 		return
 	}
 	if err := upstreamConn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		log.Printf("edge agent egress ws set read deadline error: %v", err)
+		w.Header().Set(edgeEgressMarkerHeader, "1")
+		writeShareJSONError(w, http.StatusBadGateway, "上游 WebSocket 暂不可用")
 		return
 	}
 	upstreamReader := bufio.NewReader(upstreamConn)
@@ -1970,6 +2076,9 @@ func (a *edgeAgent) handleEgressWebSocket(w http.ResponseWriter, r *http.Request
 	}
 	defer resp.Body.Close()
 	if err := upstreamConn.SetReadDeadline(time.Time{}); err != nil {
+		log.Printf("edge agent egress ws clear read deadline error: %v", err)
+		w.Header().Set(edgeEgressMarkerHeader, "1")
+		writeShareJSONError(w, http.StatusBadGateway, "上游 WebSocket 暂不可用")
 		return
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols ||
