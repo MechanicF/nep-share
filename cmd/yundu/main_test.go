@@ -6168,7 +6168,8 @@ func TestUpstreamHeadersAreEncryptedWriteOnlyAndAuthorityScoped(t *testing.T) {
 		t.Fatalf("resolveUpstreamHeaderPolicy: %v", err)
 	}
 	otherAuthority, _ := url.Parse("https://other-origin.example.com/emby")
-	if _, err := resolveUpstreamHeaderPolicy(raw, key, otherAuthority); err == nil {
+	otherPolicy, err := resolveUpstreamHeaderPolicy(raw, key, otherAuthority)
+	if err != nil || otherPolicy.values.Get("Emos-Proxy-Id") != "" {
 		t.Fatal("v2 ciphertext unexpectedly decrypted for a different target authority")
 	}
 	header := make(http.Header)
@@ -6204,7 +6205,8 @@ func TestUpstreamHeadersAreEncryptedWriteOnlyAndAuthorityScoped(t *testing.T) {
 	if _, err := mergeUpstreamHeaders("[]", []UpstreamHeaderInput{{Name: "X-New-Secret", Value: &secret}}, nil, mainTarget.String()); err == nil {
 		t.Fatal("new secret unexpectedly accepted without UPSTREAM_HEADER_KEY")
 	}
-	if _, err := resolveUpstreamHeaderPolicy(raw, bytes.Repeat([]byte{0x99}, 32), mainTarget); err == nil {
+	wrongKeyPolicy, err := resolveUpstreamHeaderPolicy(raw, bytes.Repeat([]byte{0x99}, 32), mainTarget)
+	if err != nil || wrongKeyPolicy.values.Get("Emos-Proxy-Id") != "" {
 		t.Fatal("configured header unexpectedly decrypted with the wrong key")
 	}
 	stored, err := parseStoredUpstreamHeaders(raw)
@@ -6213,7 +6215,8 @@ func TestUpstreamHeadersAreEncryptedWriteOnlyAndAuthorityScoped(t *testing.T) {
 	}
 	stored[0].Name = "X-Swapped-Name"
 	tampered, _ := json.Marshal(stored)
-	if _, err := resolveUpstreamHeaderPolicy(string(tampered), key, mainTarget); err == nil {
+	tamperedPolicy, err := resolveUpstreamHeaderPolicy(string(tampered), key, mainTarget)
+	if err != nil || tamperedPolicy.values.Get("X-Swapped-Name") != "" {
 		t.Fatal("ciphertext unexpectedly survived header-name swapping")
 	}
 	invalidCiphertext, err := encryptUpstreamHeaderValue("X-Invalid-Value", "line-one\r\nline-two", redirectHostKey(mainTarget), key)
@@ -6221,7 +6224,8 @@ func TestUpstreamHeadersAreEncryptedWriteOnlyAndAuthorityScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	invalidRaw, _ := json.Marshal([]storedUpstreamHeader{{Name: "X-Invalid-Value", Ciphertext: invalidCiphertext}})
-	if _, err := resolveUpstreamHeaderPolicy(string(invalidRaw), key, mainTarget); err == nil {
+	invalidPolicy, err := resolveUpstreamHeaderPolicy(string(invalidRaw), key, mainTarget)
+	if err != nil || invalidPolicy.values.Get("X-Invalid-Value") != "" {
 		t.Fatal("decrypted header value containing CRLF unexpectedly accepted")
 	}
 }
