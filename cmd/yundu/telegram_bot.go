@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"path"
 	"slices"
@@ -57,6 +59,10 @@ func (a *App) runTelegramBot(ctx context.Context) {
 	var cancel context.CancelFunc
 	var done chan struct{}
 	var activeRevision int64 = -1
+	var lastRevision int64 = -1
+	var restartBackoff = 2 * time.Second
+	var nextRestartAllowed time.Time
+	var workerStarted time.Time
 	defer func() {
 		if cancel != nil {
 			cancel()
@@ -69,7 +75,16 @@ func (a *App) runTelegramBot(ctx context.Context) {
 		if done != nil && cancel != nil {
 			select {
 			case <-done:
+				cancel()
 				cancel = nil
+				done = nil
+				if time.Since(workerStarted) < 60*time.Second {
+					restartBackoff = min(restartBackoff*2, 60*time.Second)
+					nextRestartAllowed = time.Now().Add(restartBackoff)
+				} else {
+					restartBackoff = 2 * time.Second
+					nextRestartAllowed = time.Time{}
+				}
 				activeRevision = -1
 			default:
 			}
@@ -82,24 +97,47 @@ func (a *App) runTelegramBot(ctx context.Context) {
 				cancel()
 				<-done
 				cancel = nil
+				done = nil
 				activeRevision = -1
 			}
-		} else if activeRevision != stored.Bot.Revision {
-			if cancel != nil {
-				cancel()
-				<-done
-				cancel = nil
+		} else {
+			if stored.Bot.Revision != lastRevision {
+				lastRevision = stored.Bot.Revision
+				nextRestartAllowed = time.Time{}
+				restartBackoff = 2 * time.Second
 			}
-			token, e := decryptTelegramBotToken(stored.BotTokenCiphertext)
-			if e != nil {
-				a.setTelegramStatus(stored.Bot.Revision, "error", "Bot Token 无法解密，请重新保存")
-			} else {
-				workerCtx, stop := context.WithCancel(ctx)
-				cancel = stop
-				done = make(chan struct{})
-				activeRevision = stored.Bot.Revision
-				bot := &telegramBot{app: a, settings: *stored.Bot, token: token, client: telegramBotHTTPClient, sessions: map[int64]*telegramSession{}}
-				go func(finished chan struct{}) { defer close(finished); bot.run(workerCtx) }(done)
+			if activeRevision != stored.Bot.Revision {
+				if cancel != nil {
+					cancel()
+					<-done
+					cancel = nil
+					done = nil
+				}
+				if !time.Now().Before(nextRestartAllowed) {
+					token, e := decryptTelegramBotToken(stored.BotTokenCiphertext)
+					if e != nil {
+						a.setTelegramStatus(stored.Bot.Revision, "error", "Bot Token 无法解密，请重新保存")
+						nextRestartAllowed = time.Now().Add(restartBackoff)
+						restartBackoff = min(restartBackoff*2, 60*time.Second)
+					} else {
+						workerCtx, stop := context.WithCancel(ctx)
+						cancel = stop
+						done = make(chan struct{})
+						activeRevision = stored.Bot.Revision
+						workerStarted = time.Now()
+						bot := &telegramBot{app: a, settings: *stored.Bot, token: token, client: telegramBotHTTPClient, sessions: map[int64]*telegramSession{}}
+						go func(finished chan struct{}, revision int64) {
+							defer func() {
+								if r := recover(); r != nil {
+									log.Printf("telegram bot worker panic: %v", r)
+									a.setTelegramStatus(revision, "error", "Bot 内部错误，已自动重启")
+								}
+								close(finished)
+							}()
+							bot.run(workerCtx)
+						}(done, stored.Bot.Revision)
+					}
+				}
 			}
 		}
 		select {
@@ -188,7 +226,14 @@ func (b *telegramBot) run(ctx context.Context) {
 			if !b.storeOffset(offset) {
 				return
 			}
-			if err = b.handleUpdate(ctx, u); err != nil && ctx.Err() == nil {
+			if err = func() (err error) {
+				defer func() {
+					if r := recover(); r != nil {
+						err = fmt.Errorf("panic: %v", r)
+					}
+				}()
+				return b.handleUpdate(ctx, u)
+			}(); err != nil && ctx.Err() == nil {
 				b.app.setTelegramStatus(b.settings.Revision, "error", err.Error())
 			}
 		}
@@ -224,15 +269,18 @@ func (b *telegramBot) handleUpdate(ctx context.Context, u telegramUpdate) error 
 	if from.IsBot || chat.Type != "private" || chat.ID != from.ID || !slices.Contains(b.settings.AdminIDs, from.ID) {
 		return nil
 	}
-	// Serialize against panel credential/allowlist changes, then reauthorize from
-	// persisted settings so a revoked administrator cannot finish an old wizard.
+	// Authorization is performed at entry while holding the config lock; subsequent
+	// network IO is done outside the lock, then reauthorize from persisted settings
+	// so a revoked administrator cannot finish an old wizard.
 	b.app.telegramConfigMu.RLock()
-	defer b.app.telegramConfigMu.RUnlock()
 	current, err := b.app.db.telegramBotSettings()
 	if err != nil || !current.Enabled || current.Revision != b.settings.Revision || !slices.Contains(current.AdminIDs, from.ID) {
+		b.app.telegramConfigMu.RUnlock()
 		return nil
 	}
-	if date < current.AuthorizedSince || (u.Message != nil && time.Since(time.Unix(date, 0)) > 10*time.Minute) {
+	authorizedSince := current.AuthorizedSince
+	b.app.telegramConfigMu.RUnlock()
+	if date < authorizedSince || (u.Message != nil && time.Since(time.Unix(date, 0)) > 10*time.Minute) {
 		return nil
 	}
 	// Adopt the clicked message even after a restart, so navigation edits that
@@ -247,7 +295,7 @@ func (b *telegramBot) handleUpdate(ctx context.Context, u telegramUpdate) error 
 		return err
 	}
 	if u.Callback != nil {
-		if err := telegramAPICall(ctx, b.client, b.token, "answerCallbackQuery", map[string]any{"callback_query_id": u.Callback.ID}, nil); err != nil && ctx.Err() != nil {
+		if err := telegramAPICall(ctx, b.client, b.token, "answerCallbackQuery", map[string]any{"callback_query_id": u.Callback.ID}, nil); err != nil && ctx.Err() == nil {
 			return err
 		}
 	}
