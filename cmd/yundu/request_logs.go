@@ -19,7 +19,7 @@ import (
 const (
 	requestLogQueueCapacity               = 4096
 	requestLogBatchSize                   = 128
-	requestLogGlobalRowLimit              = 20000
+	requestLogGlobalRowLimit              = 300000
 	requestLogRetention                   = 30 * 24 * time.Hour
 	requestLogMaxSiteNameBytes            = 100
 	requestLogMaxClientIPBytes            = 64
