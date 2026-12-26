@@ -442,11 +442,76 @@ func stripOneEmbeddedRegisteredPrefix(pathValue string, isRegistered, isNextRegi
 	return pathValue, false
 }
 
+// stripWhitespaceEncodedPathPrefix removes a leading or app-base-embedded
+// path segment that consists solely of whitespace/control characters
+// (decoded form of e.g. "/%0D%0A/emby/videos/..."). Some origins return
+// PlaybackInfo URLs with a leading CRLF; clients percent-encode it into
+// the request path, and forwarding it verbatim makes the origin 404 a
+// route that exists. Only whitespace-only segments are stripped, and
+// only when a known application/media route follows, so normal paths
+// are untouched.
+func stripWhitespaceEncodedPathPrefix(pathValue string) string {
+	for range 3 {
+		stripped, ok := stripOneWhitespaceEncodedPathPrefix(pathValue)
+		if !ok {
+			return pathValue
+		}
+		pathValue = stripped
+	}
+	return pathValue
+}
+
+func stripOneWhitespaceEncodedPathPrefix(pathValue string) (string, bool) {
+	if pathValue == "" || pathValue[0] != '/' {
+		return pathValue, false
+	}
+	// Leading form: "/<ws>/emby/..." or "/<ws>/videos/...".
+	rest := pathValue[1:]
+	if index := strings.IndexByte(rest, '/'); index > 0 {
+		segment, remainder := rest[:index], rest[index:]
+		if strings.TrimSpace(segment) == "" &&
+			(strings.HasPrefix(strings.ToLower(remainder), "/emby/") ||
+				strings.HasPrefix(strings.ToLower(remainder), "/jellyfin/") ||
+				isKnownMediaApplicationRoute(remainder)) {
+			return remainder, true
+		}
+	}
+	// Embedded form: "/emby/<ws>/videos/...".
+	for _, appBase := range []string{"/emby", "/jellyfin"} {
+		head := appBase + "/"
+		if len(pathValue) <= len(head) || !strings.EqualFold(pathValue[:len(head)], head) {
+			continue
+		}
+		rest := pathValue[len(head):]
+		index := strings.IndexByte(rest, '/')
+		if index <= 0 {
+			continue
+		}
+		segment, remainder := rest[:index], rest[index:]
+		if strings.TrimSpace(segment) != "" {
+			continue
+		}
+		next := strings.ToLower(remainder[1:])
+		if i := strings.IndexByte(next, '/'); i >= 0 {
+			next = next[:i]
+		}
+		switch next {
+		case "audio", "livetv", "emya", "play":
+			return pathValue[:len(appBase)] + remainder, true
+		default:
+			if isKnownMediaApplicationRoute(remainder) {
+				return pathValue[:len(appBase)] + remainder, true
+			}
+		}
+	}
+	return pathValue, false
+}
+
 func normalizeEmbeddedRegisteredRequestPath(requestURL *url.URL, isRegistered, isNextRegistered func(string) bool) bool {
 	if requestURL == nil || requestURL.Path == "" {
 		return false
 	}
-	normalized := stripEmbeddedRegisteredPrefix(requestURL.Path, isRegistered, isNextRegistered)
+	normalized := stripEmbeddedRegisteredPrefix(stripWhitespaceEncodedPathPrefix(requestURL.Path), isRegistered, isNextRegistered)
 	if normalized == requestURL.Path {
 		return false
 	}

@@ -2004,6 +2004,12 @@ func (rt *shareUserRuntime) interceptLogin(w http.ResponseWriter, r *http.Reques
 		// candidates intentionally empty: no credential swap, no
 		// failover. The request body is passed through untouched.
 	}
+	// The login response is captured and decoded for the access token
+	// (gzip/identity only), so never let the client's Accept-Encoding
+	// reach the origin: a client advertising zstd (e.g. WWPlayer) makes
+	// some origins answer Content-Encoding: zstd, which the decoder
+	// rejects and the login 502s even though the origin returned 200.
+	r.Header.Set("Accept-Encoding", "identity")
 	return restore(), pending, state, false
 }
 

@@ -255,7 +255,9 @@ func rewriteExtremePlaybackInfoValue(value any, session *dynamicRewriteSession, 
 	}
 	switch typed := value.(type) {
 	case string:
-		normalized, ok := playbackInfoExtremeNetworkURL(typed, session)
+		// Some origins pad URL fields with a leading CRLF; trim before
+		// validation so the URL is rewritten instead of preserved dirty.
+		normalized, ok := playbackInfoExtremeNetworkURL(strings.TrimSpace(typed), session)
 		if !ok {
 			return typed, nil
 		}
@@ -736,11 +738,21 @@ func rewritePlaybackInfoResponse(payload []byte, session *dynamicRewriteSession)
 			return nil, err
 		}
 		for _, field := range []string{"TranscodingUrl", "DirectStreamUrl"} {
-			_, value, exists, err := playbackInfoField(source, field)
+			fieldKey, value, exists, err := playbackInfoField(source, field)
 			if err != nil {
 				return nil, err
 			}
 			text, isString := value.(string)
+			if isString {
+				// Trim origin padding (e.g. a leading CRLF on WE's
+				// DirectStreamUrl) before validation/rewrite; preserving
+				// it makes clients request /%0D%0A/emby/videos/... and
+				// the origin 404s a route that exists.
+				if trimmed := strings.TrimSpace(text); trimmed != text {
+					text = trimmed
+					source[fieldKey] = text
+				}
+			}
 			if exists && value != nil && !isString {
 				return nil, fmt.Errorf("PlaybackInfo field %s has an invalid type", field)
 			}
@@ -799,6 +811,12 @@ func rewritePlaybackInfoResponse(payload []byte, session *dynamicRewriteSession)
 			return nil, pathErr
 		}
 		pathText, pathIsString := pathValue.(string)
+		if pathIsString {
+			if trimmed := strings.TrimSpace(pathText); trimmed != pathText {
+				pathText = trimmed
+				source[pathKey] = pathText
+			}
+		}
 		if pathExists && !pathIsString && pathValue != nil {
 			return nil, fmt.Errorf("PlaybackInfo Path has an invalid type")
 		}
@@ -868,6 +886,12 @@ func rewritePlaybackInfoResponse(payload []byte, session *dynamicRewriteSession)
 					return nil, err
 				}
 				deliveryText, deliveryIsString := deliveryValue.(string)
+				if deliveryIsString {
+					if trimmed := strings.TrimSpace(deliveryText); trimmed != deliveryText {
+						deliveryText = trimmed
+						stream[deliveryKey] = deliveryText
+					}
+				}
 				if deliveryExists && !deliveryIsString && deliveryValue != nil {
 					return nil, fmt.Errorf("PlaybackInfo DeliveryUrl has an invalid type")
 				}
@@ -982,6 +1006,12 @@ func rewriteAutomaticPlaybackInfoValue(value any, session *dynamicRewriteSession
 		mainVideoField := strings.EqualFold(field, "DirectStreamUrl") || strings.EqualFold(field, "TranscodingUrl")
 		pathField := strings.EqualFold(field, "Path")
 		mainField := mainVideoField || pathField
+		if mainField || strings.EqualFold(field, "DeliveryUrl") {
+			// Trim origin padding (e.g. a leading CRLF) before
+			// validation; the relative-URL preservation below would
+			// otherwise hand the client a dirty path to request.
+			typed = strings.TrimSpace(typed)
+		}
 		candidate, ok := automaticPlaybackInfoURLCandidate(typed, session.base)
 		if !ok {
 			// A Path whose host can never pass target validation is
