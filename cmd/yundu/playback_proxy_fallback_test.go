@@ -106,8 +106,6 @@ func TestPlaybackProxyFallbackRejectsUnproxiableMainVideo(t *testing.T) {
 		{name: "DirectStreamUrl", body: `{"MediaSources":[{"DirectStreamUrl":"https://backend.invalidtld/video.mp4"}]}`},
 		{name: "DirectStreamUrlWithUserinfo", body: `{"MediaSources":[{"DirectStreamUrl":"https://user:secret@backend.invalidtld/video.mp4"}]}`},
 		{name: "TranscodingUrl", body: `{"MediaSources":[{"TranscodingUrl":"https://backend.invalidtld/video.mp4"}]}`},
-		{name: "HTTPPath", body: `{"MediaSources":[{"Protocol":"Http","Path":"https://backend.invalidtld/video.mp4"}]}`},
-		{name: "HTTPPathWithFragment", body: `{"MediaSources":[{"Protocol":"Http","Path":"https://backend.invalidtld/video.mp4#fragment"}]}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			issuer := newStructuredDiscoveryTestIssuer(t)
@@ -123,6 +121,31 @@ func TestPlaybackProxyFallbackRejectsUnproxiableMainVideo(t *testing.T) {
 				_ = response.Body.Close()
 			}
 			assertNoPlaybackProxyFallbackCapabilities(t, issuer)
+		})
+	}
+}
+
+// An absolute HTTP Path whose host fails target validation is stripped
+// instead of rejecting the whole PlaybackInfo response, even when it is
+// the only playback address present.
+func TestPlaybackProxyFallbackStripsUnproxiableHTTPPath(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{name: "HTTPPath", body: `{"MediaSources":[{"Protocol":"Http","Path":"https://backend.invalidtld/video.mp4"}]}`},
+		{name: "HTTPPathWithFragment", body: `{"MediaSources":[{"Protocol":"Http","Path":"https://backend.invalidtld/video.mp4#fragment"}]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			issuer := newStructuredDiscoveryTestIssuer(t)
+			response, err := rewritePlaybackProxyFallbackResponse(t, issuer, test.body)
+			if err != nil {
+				t.Fatalf("rewrite PlaybackInfo with unproxiable Path: %v", err)
+			}
+			payload := readPlaybackProxyFallbackPayload(t, response)
+			if len(payload.MediaSources) != 1 || payload.MediaSources[0].Path != "" {
+				t.Fatalf("unproxiable Path was not stripped: %#v", payload.MediaSources)
+			}
 		})
 	}
 }

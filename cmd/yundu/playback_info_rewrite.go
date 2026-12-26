@@ -194,6 +194,36 @@ func playbackInfoExtremeNetworkURL(value string, session *dynamicRewriteSession)
 	return value, true
 }
 
+// playbackInfoPathHostUnproxyable reports whether value is an absolute
+// HTTP(S) URL (including the schemeless host:port form) whose host can
+// never pass dynamic target validation: invalid syntax, no recognized
+// public suffix, or a non-public IP literal. Such a Path cannot be
+// proxied, and preserving it would leak an unproxied origin address, so
+// callers strip the Path instead of rejecting the whole PlaybackInfo
+// response. Host validation itself is not relaxed.
+func playbackInfoPathHostUnproxyable(value string, session *dynamicRewriteSession) bool {
+	normalized, ok := playbackInfoExtremeNetworkURL(value, session)
+	if !ok {
+		if !automaticPlaybackInfoAbsoluteHTTPURL(value) {
+			return false
+		}
+		normalized = value
+	}
+	parsed, err := url.Parse(normalized)
+	if err != nil || parsed.Hostname() == "" {
+		return false
+	}
+	host, isIP, err := normalizeDynamicHost(parsed.Hostname())
+	if err != nil {
+		return true
+	}
+	if isIP {
+		_, err := validateDynamicResolvedIPs([]net.IP{net.ParseIP(host)})
+		return err != nil
+	}
+	return false
+}
+
 func playbackInfoExtremeCapabilityType(value string, session *dynamicRewriteSession) (string, string, error) {
 	if normalized, ok := playbackInfoExtremeNetworkURL(value, session); ok {
 		value = normalized
@@ -764,7 +794,7 @@ func rewritePlaybackInfoResponse(payload []byte, session *dynamicRewriteSession)
 		if protocolErr != nil && !extreme {
 			return nil, protocolErr
 		}
-		_, pathValue, pathExists, pathErr := playbackInfoField(source, "Path")
+		pathKey, pathValue, pathExists, pathErr := playbackInfoField(source, "Path")
 		if pathErr != nil {
 			return nil, pathErr
 		}
@@ -779,6 +809,12 @@ func rewritePlaybackInfoResponse(payload []byte, session *dynamicRewriteSession)
 		}
 		if pathIsString && playbackInfoShouldRewriteURL(pathText, session) {
 			switch {
+			case absoluteHTTPPath && playbackInfoPathHostUnproxyable(pathText, session):
+				// The Path host can never be proxied (no recognized public
+				// suffix or a non-public IP). Strip the Path instead of
+				// rejecting the whole PlaybackInfo response; the real
+				// playback URLs are still rewritten and proxied as usual.
+				source[pathKey] = ""
 			case absoluteHTTPPath:
 				capabilitySource, kind, err := playbackInfoCapabilityType(source, "Path", pathText, session)
 				if err != nil {
@@ -789,6 +825,11 @@ func rewritePlaybackInfoResponse(payload []byte, session *dynamicRewriteSession)
 				}
 			case protocolExists && strings.EqualFold(protocol, "File"):
 				// File paths are server-local, including Windows drive and UNC forms.
+			case playbackInfoPathHostUnproxyable(pathText, session):
+				// Same strip as the extreme branch above: an absolute
+				// HTTP Path whose host fails validation is removed
+				// rather than rejecting the whole response.
+				source[pathKey] = ""
 			case protocolExists && strings.EqualFold(protocol, "Http"):
 				if playbackInfoRequiredHeadersUnsupported(pathText, hasRequiredHeaders, session) {
 					return nil, fmt.Errorf("remote PlaybackInfo Path requires unsupported origin headers")
@@ -943,6 +984,12 @@ func rewriteAutomaticPlaybackInfoValue(value any, session *dynamicRewriteSession
 		mainField := mainVideoField || pathField
 		candidate, ok := automaticPlaybackInfoURLCandidate(typed, session.base)
 		if !ok {
+			// A Path whose host can never pass target validation is
+			// stripped instead of rejecting the whole response; it
+			// cannot be proxied and must not be preserved either.
+			if pathField && playbackInfoPathHostUnproxyable(typed, session) {
+				return "", nil
+			}
 			// A relative DirectStreamUrl/TranscodingUrl is preserved as before, but
 			// any other non-URL value could leak an unproxied main video target.
 			if mainVideoField && typed != "" && !playbackInfoSafeRelativeURL(typed) ||
@@ -956,6 +1003,9 @@ func rewriteAutomaticPlaybackInfoValue(value any, session *dynamicRewriteSession
 		}
 		source, kind, err := playbackInfoExtremeCapabilityType(candidate, session)
 		if err != nil {
+			if pathField && playbackInfoPathHostUnproxyable(candidate, session) {
+				return "", nil
+			}
 			if mainField {
 				return nil, fmt.Errorf("automatic PlaybackInfo field %s cannot be proxied: %w", field, err)
 			}
@@ -963,6 +1013,9 @@ func rewriteAutomaticPlaybackInfoValue(value any, session *dynamicRewriteSession
 		}
 		route, err := session.rewriteAgainstSourceKindWithRequiredHeaders(candidate, session.base, source, kind, nil)
 		if err != nil {
+			if pathField && playbackInfoPathHostUnproxyable(candidate, session) {
+				return "", nil
+			}
 			if mainField {
 				return nil, fmt.Errorf("automatic PlaybackInfo field %s cannot be proxied: %w", field, err)
 			}
