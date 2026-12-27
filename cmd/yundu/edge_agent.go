@@ -166,6 +166,8 @@ func runEdgeAgentCommand(args []string) error {
 	if err != nil {
 		return fmt.Errorf("agent listen %s: %w", listenAddr, err)
 	}
+	// Brutal innermost so it sees the raw socket before limit/TLS wrapping.
+	rawListener = wrapBrutalListener(rawListener)
 	rawListener = limitListener(rawListener, 2048)
 	listener := &autoTLSListener{
 		Listener: rawListener,
