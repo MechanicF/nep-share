@@ -84,3 +84,15 @@ func setsockoptBytes(fd, level, opt int, value []byte) error {
 	}
 	return nil
 }
+
+// outboundDialControl pins BBR on agent-originated sockets. Errors are
+// ignored: if BBR is unavailable the socket keeps the system default,
+// which is still never Brutal unless sysctl says so.
+func outboundDialControl(_, _ string, c syscall.RawConn) error {
+	_ = c.Control(func(fd uintptr) {
+		if fd <= math.MaxInt {
+			_ = unix.SetsockoptString(int(fd), unix.IPPROTO_TCP, unix.TCP_CONGESTION, "bbr")
+		}
+	})
+	return nil
+}

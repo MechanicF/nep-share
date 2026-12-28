@@ -376,10 +376,13 @@ func (a *edgeAgent) requestRestart() {
 
 func newEdgeAgent(cfg edgeAgentConfig) *edgeAgent {
 	masterTransport := http.DefaultTransport.(*http.Transport).Clone()
+	// Outbound legs (master/origin/egress) pin BBR; Brutal is client-side only.
+	masterTransport.DialContext = newOutboundDialer(30*time.Second, 30*time.Second).DialContext
 	masterTransport.TLSClientConfig = secureTLSConfig("")
 	masterTransport.IdleConnTimeout = 90 * time.Second
 
 	upstreamTransport := http.DefaultTransport.(*http.Transport).Clone()
+	upstreamTransport.DialContext = newOutboundDialer(30*time.Second, 30*time.Second).DialContext
 	upstreamTransport.TLSClientConfig = secureTLSConfig("")
 	// Force HTTP/1.1 for upstream media fetching so concurrent 4K streams never share
 	// one HTTP/2 TCP connection/flow-control window (prevents cross-stream starvation
@@ -1700,8 +1703,7 @@ func (a *edgeAgent) fetchGuardedDynamicUpstream(ctx context.Context, inbound *ht
 	}
 	dialFn := a.dynamicDial
 	if dialFn == nil {
-		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: -1}
-		dialFn = dialer.DialContext
+		dialFn = newOutboundDialer(30*time.Second, -1).DialContext
 	}
 
 	var prevURL *url.URL
@@ -2007,7 +2009,7 @@ func (a *edgeAgent) handleEgressWebSocket(w http.ResponseWriter, r *http.Request
 			port = "80"
 		}
 	}
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	dialer := newOutboundDialer(10*time.Second, 0)
 	hostPort := net.JoinHostPort(target.Hostname(), port)
 	var upstreamConn net.Conn
 	var err error

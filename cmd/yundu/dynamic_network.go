@@ -533,8 +533,7 @@ func newDynamicTransport(target *url.URL, pinnedIPs []net.IP, policy *dynamicSel
 	if len(pinnedIPs) < 1 || len(pinnedIPs) > maxDynamicResolvedIPCount {
 		return nil, fmt.Errorf("dynamic transport requires between 1 and %d pinned IP addresses", maxDynamicResolvedIPCount)
 	}
-	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: -1}
-	return newDynamicTransportWithDialer(target, pinnedIPs, dialer.DialContext, policy)
+	return newDynamicTransportWithDialer(target, pinnedIPs, newOutboundDialer(30*time.Second, -1).DialContext, policy)
 }
 
 func newDynamicTransportWithDialer(target *url.URL, pinnedIPs []net.IP, dial dynamicDialContextFunc, policy *dynamicSelfTargetPolicy) (*http.Transport, error) {

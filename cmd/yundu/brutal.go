@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // TCP Brutal (apernet/tcp-brutal, nep-kernel) per-socket support for the
@@ -120,4 +121,18 @@ func (l *brutalListener) Accept() (net.Conn, error) {
 		}
 	})
 	return conn, nil
+}
+
+// newOutboundDialer returns a dialer for agent-originated connections
+// (origin fetch, master heartbeat, egress). It explicitly pins BBR so
+// Brutal stays client-side only even if a node's sysctl default is ever
+// changed to brutal (parameter-less brutal would cap ~1Mbps and waste
+// retransmits on the origin leg). Best-effort: on kernels without BBR
+// the connection keeps the system default.
+func newOutboundDialer(timeout, keepAlive time.Duration) *net.Dialer {
+	return &net.Dialer{
+		Timeout:   timeout,
+		KeepAlive: keepAlive,
+		Control:   outboundDialControl,
+	}
 }
