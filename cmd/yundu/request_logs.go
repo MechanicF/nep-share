@@ -58,7 +58,9 @@ type requestLogEvent struct {
 	// the client. This is NOT edge-node streaming traffic (that is
 	// traffic_logs.bytes_out, reported by agents); a 307 to a node
 	// records only the small redirect body here.
-	BytesOut          int64
+	BytesOut int64
+	// DurationMS is master handler wall time; 0 = pre-rc8 row/unknown.
+	DurationMS int64
 	SiteName          string
 	ResourceCategory  string
 	StatusCode        int
@@ -78,6 +80,7 @@ type RequestLog struct {
 	ShareUserID       int64  `json:"share_user_id"`
 	NodeID            int64  `json:"node_id"`
 	BytesOut          int64  `json:"bytes_out"`
+	DurationMS        int64  `json:"duration_ms"`
 	SiteName          string `json:"site_name"`
 	ResourceCategory  string `json:"resource_category"`
 	StatusCode        int    `json:"status_code"`
@@ -168,7 +171,7 @@ func (d *DB) EnqueueRequestLog(event requestLogEvent) {
 	if !settings.LogWriteColo {
 		event.InboundColo, event.OutboundColo = "", ""
 	}
-	if event.SiteID <= 0 || event.ShareUserID < 0 || event.NodeID < 0 || event.BytesOut < 0 || event.ResourceCategory != "" && !validRequestLogCategory(event.ResourceCategory) ||
+	if event.SiteID <= 0 || event.ShareUserID < 0 || event.NodeID < 0 || event.BytesOut < 0 || event.DurationMS < 0 || event.ResourceCategory != "" && !validRequestLogCategory(event.ResourceCategory) ||
 		event.StatusCode != 0 && (event.StatusCode < 100 || event.StatusCode > 599) ||
 		len(event.SiteName) > requestLogMaxSiteNameBytes || len(event.ClientIP) > requestLogMaxClientIPBytes ||
 		len(event.UserAgent) > requestLogMaxUserAgentBytes || len(event.UpstreamUserAgent) > requestLogMaxUserAgentBytes || len(event.BackendAddress) > maxDynamicTargetURLBytes || event.Method == "" || len(event.Method) > 16 || event.Path == "" || len(event.Path) > requestLogMaxPathBytes {
@@ -283,7 +286,7 @@ func (d *DB) ListRequestLogs(filter RequestLogFilter) ([]RequestLog, error) {
 			args = append(args, filter.Query)
 		}
 	}
-	query := `SELECT request_logs.id, request_logs.site_id, request_logs.share_user_id, request_logs.node_id, request_logs.bytes_out, request_logs.site_name, request_logs.resource_category, request_logs.status_code, request_logs.client_ip, request_logs.user_agent, request_logs.upstream_user_agent, request_logs.backend_address, request_logs.method, request_logs.path, request_logs.timeline_at_ms, request_logs.inbound_colo, request_logs.outbound_colo FROM request_logs LEFT JOIN sites ON sites.id=request_logs.site_id`
+	query := `SELECT request_logs.id, request_logs.site_id, request_logs.share_user_id, request_logs.node_id, request_logs.bytes_out, request_logs.duration_ms, request_logs.site_name, request_logs.resource_category, request_logs.status_code, request_logs.client_ip, request_logs.user_agent, request_logs.upstream_user_agent, request_logs.backend_address, request_logs.method, request_logs.path, request_logs.timeline_at_ms, request_logs.inbound_colo, request_logs.outbound_colo FROM request_logs LEFT JOIN sites ON sites.id=request_logs.site_id`
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ") // #nosec G202 -- conditions are fixed SQL fragments selected from validated filters; values remain parameters.
 	}
@@ -297,7 +300,7 @@ func (d *DB) ListRequestLogs(filter RequestLogFilter) ([]RequestLog, error) {
 	logs := make([]RequestLog, 0)
 	for rows.Next() {
 		var entry RequestLog
-		if err := rows.Scan(&entry.ID, &entry.SiteID, &entry.ShareUserID, &entry.NodeID, &entry.BytesOut, &entry.SiteName, &entry.ResourceCategory, &entry.StatusCode, &entry.ClientIP, &entry.UserAgent, &entry.UpstreamUserAgent, &entry.BackendAddress, &entry.Method, &entry.Path, &entry.RecordedAtMS, &entry.InboundColo, &entry.OutboundColo); err != nil {
+		if err := rows.Scan(&entry.ID, &entry.SiteID, &entry.ShareUserID, &entry.NodeID, &entry.BytesOut, &entry.DurationMS, &entry.SiteName, &entry.ResourceCategory, &entry.StatusCode, &entry.ClientIP, &entry.UserAgent, &entry.UpstreamUserAgent, &entry.BackendAddress, &entry.Method, &entry.Path, &entry.RecordedAtMS, &entry.InboundColo, &entry.OutboundColo); err != nil {
 			return nil, err
 		}
 		if entry.ResourceCategory == requestLogCategoryPlayback && isRequestLogPlaybackActivityPath(entry.Path) {
@@ -337,8 +340,8 @@ func (d *DB) writeRequestLogBatch(batch []queuedRequestLog) (int, error) {
 	defer tx.Rollback()
 	statement, err := tx.Prepare(`
 		INSERT INTO request_logs
-			(site_id, share_user_id, node_id, bytes_out, site_name, resource_category, status_code, client_ip, user_agent, upstream_user_agent, backend_address, inbound_colo, outbound_colo, method, path, recorded_at_ms, timeline_at_ms)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			(site_id, share_user_id, node_id, bytes_out, duration_ms, site_name, resource_category, status_code, client_ip, user_agent, upstream_user_agent, backend_address, inbound_colo, outbound_colo, method, path, recorded_at_ms, timeline_at_ms)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 		WHERE EXISTS (SELECT 1 FROM sites WHERE id=?)`)
 	if err != nil {
 		return 0, err
@@ -352,6 +355,7 @@ func (d *DB) writeRequestLogBatch(batch []queuedRequestLog) (int, error) {
 			event.ShareUserID,
 			event.NodeID,
 			event.BytesOut,
+			event.DurationMS,
 			event.SiteName,
 			event.ResourceCategory,
 			event.StatusCode,

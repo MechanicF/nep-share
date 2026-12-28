@@ -428,6 +428,7 @@ func (pm *ProxyManager) StartSite(site Site) error {
 			normalizeEmbeddedRegisteredRequestPath(r.URL, pm.isRegisteredIngressPrefix, nil)
 		}
 		clientRequestContext := r.Context()
+		requestStartedAt := time.Now()
 		requestLogWriter := &requestLogResponseWriter{ResponseWriter: w}
 		requestLogEntry := newRequestLogEvent(site, r, inst.trustedProxies, policy)
 		auditTracker := &requestLogAuditTracker{}
@@ -442,6 +443,7 @@ func (pm *ProxyManager) StartSite(site Site) error {
 			}
 			requestLogEntry.ShareUserID, requestLogEntry.NodeID = auditTracker.Get()
 			requestLogEntry.BytesOut = requestLogWriter.BytesOut()
+			requestLogEntry.DurationMS = time.Since(requestStartedAt).Milliseconds()
 			pm.database.EnqueueRequestLog(requestLogEntry)
 		}()
 		w = requestLogWriter

@@ -19,7 +19,7 @@ func TestRequestLogAuditColumnsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.EnqueueRequestLog(requestLogEvent{
-		SiteID: site.ID, ShareUserID: 353, NodeID: 5, BytesOut: 12345,
+		SiteID: site.ID, ShareUserID: 353, NodeID: 5, BytesOut: 12345, DurationMS: 678,
 		SiteName: site.Name, ResourceCategory: requestLogCategoryStream,
 		StatusCode: 307, ClientIP: "203.0.113.9", Method: http.MethodGet,
 		Path: "/Videos/abc/stream",
@@ -39,7 +39,7 @@ func TestRequestLogAuditColumnsRoundTrip(t *testing.T) {
 			audited = &logs[i]
 		}
 	}
-	if audited == nil || audited.ShareUserID != 353 || audited.NodeID != 5 || audited.BytesOut != 12345 {
+	if audited == nil || audited.ShareUserID != 353 || audited.NodeID != 5 || audited.BytesOut != 12345 || audited.DurationMS != 678 {
 		t.Fatalf("audit columns not round-tripped: %#v", audited)
 	}
 	byUser, err := db.ListRequestLogs(RequestLogFilter{Query: "353"})
@@ -53,7 +53,7 @@ func TestRequestLogAuditColumnsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db2.Close()
-	for _, column := range []string{"share_user_id", "node_id", "bytes_out"} {
+	for _, column := range []string{"share_user_id", "node_id", "bytes_out", "duration_ms"} {
 		var exists int
 		if err := db2.db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('request_logs') WHERE name=?", column).Scan(&exists); err != nil || exists != 1 {
 			t.Fatalf("column %s exists=%d err=%v", column, exists, err)
