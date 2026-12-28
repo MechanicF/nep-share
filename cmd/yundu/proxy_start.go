@@ -430,6 +430,7 @@ func (pm *ProxyManager) StartSite(site Site) error {
 		clientRequestContext := r.Context()
 		requestLogWriter := &requestLogResponseWriter{ResponseWriter: w}
 		requestLogEntry := newRequestLogEvent(site, r, inst.trustedProxies, policy)
+		auditTracker := &requestLogAuditTracker{}
 		defer func() {
 			requestLogEntry.StatusCode = requestLogWriter.StatusCode()
 			if errors.Is(clientRequestContext.Err(), context.Canceled) {
@@ -439,6 +440,8 @@ func (pm *ProxyManager) StartSite(site Site) error {
 			if tracker := backendAddressTrackerFromContext(r.Context()); tracker != nil {
 				requestLogEntry.BackendAddress = tracker.Get()
 			}
+			requestLogEntry.ShareUserID, requestLogEntry.NodeID = auditTracker.Get()
+			requestLogEntry.BytesOut = requestLogWriter.BytesOut()
 			pm.database.EnqueueRequestLog(requestLogEntry)
 		}()
 		w = requestLogWriter
@@ -451,6 +454,7 @@ func (pm *ProxyManager) StartSite(site Site) error {
 		}
 		backendTracker.SetURL(initialBackend)
 		requestCtx = context.WithValue(requestCtx, backendAddressContextKey{}, backendTracker)
+		requestCtx = context.WithValue(requestCtx, requestLogAuditContextKey{}, auditTracker)
 		stopInstanceCancel := context.AfterFunc(inst.ctx, requestCancel)
 		defer func() {
 			stopInstanceCancel()
@@ -508,6 +512,13 @@ func (pm *ProxyManager) StartSite(site Site) error {
 				finishEdgeFullRequest()
 			}()
 			trafficMeter.setShareUser(shareUser)
+			if shareUser != nil {
+				auditTracker.SetShareUserID(shareUser.id)
+			} else if shareLogin != nil && shareLogin.user != nil {
+				auditTracker.SetShareUserID(shareLogin.user.id)
+			} else if routeUserID, isPersonalRoute := shareRouteUserFromContext(r.Context()); isPersonalRoute {
+				auditTracker.SetShareUserID(routeUserID)
+			}
 			if shareUser == nil {
 				// NEP Share: attribute personal-route traffic to the
 				// route owner for metering only. A request through a
@@ -618,6 +629,7 @@ func (pm *ProxyManager) StartSite(site Site) error {
 					return
 				}
 			}
+			auditTracker.SetNodeID(edgeFullDecision.NodeID)
 			edgeFullResolved = true
 			if shareLogin != nil {
 				shareLogin.egressNodeID = lockedNodeID

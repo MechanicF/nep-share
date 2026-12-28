@@ -201,6 +201,9 @@ func (d *DB) migrateOnce() error {
 	CREATE TABLE IF NOT EXISTS request_logs (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+		share_user_id INTEGER NOT NULL DEFAULT 0,
+		node_id INTEGER NOT NULL DEFAULT 0,
+		bytes_out INTEGER NOT NULL DEFAULT 0,
 		site_name TEXT NOT NULL,
 		resource_category TEXT NOT NULL,
 		status_code INTEGER NOT NULL,
@@ -483,6 +486,9 @@ func (d *DB) migrateOnce() error {
 		{"outbound_colo", "ALTER TABLE request_logs ADD COLUMN outbound_colo TEXT NOT NULL DEFAULT ''"},
 		{"upstream_user_agent", "ALTER TABLE request_logs ADD COLUMN upstream_user_agent TEXT NOT NULL DEFAULT ''"},
 		{"backend_address", "ALTER TABLE request_logs ADD COLUMN backend_address TEXT NOT NULL DEFAULT ''"},
+		{"share_user_id", "ALTER TABLE request_logs ADD COLUMN share_user_id INTEGER NOT NULL DEFAULT 0"},
+		{"node_id", "ALTER TABLE request_logs ADD COLUMN node_id INTEGER NOT NULL DEFAULT 0"},
+		{"bytes_out", "ALTER TABLE request_logs ADD COLUMN bytes_out INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var exists int
 		if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('request_logs') WHERE name=?", migration.column).Scan(&exists); err != nil {
@@ -505,6 +511,9 @@ func (d *DB) migrateOnce() error {
 		if _, err := conn.ExecContext(ctx, "UPDATE request_logs SET timeline_at_ms=recorded_at_ms"); err != nil {
 			return err
 		}
+	}
+	if _, err := conn.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_request_logs_share_user_time ON request_logs(share_user_id, recorded_at_ms DESC)"); err != nil {
+		return err
 	}
 	// public_host was introduced before ingress_mode on the unreleased Issue #28
 	// branch. Migrate those rows to the secure host-only behavior instead of

@@ -177,11 +177,11 @@ func (t *edgeEgressTransport) roundTripToEdge(req *http.Request, target edgeEgre
 		hostHeader = req.URL.Host
 	}
 	ticket := edgeEgressTicket{
-		NodeID:    target.NodeID,
-		TargetURL: req.URL.String(),
-		Host:      hostHeader,
+		NodeID:       target.NodeID,
+		TargetURL:    req.URL.String(),
+		Host:         hostHeader,
 		DynamicGuard: guard,
-		ExpiresAt: time.Now().Add(edgeEgressTicketTTL).Unix(),
+		ExpiresAt:    time.Now().Add(edgeEgressTicketTTL).Unix(),
 	}
 	sealed, err := sealEdgeEgressTicket(target.Token, ticket)
 	if err != nil {
@@ -340,7 +340,7 @@ func writeEdgePlaybackRedirectWithGuard(w http.ResponseWriter, r *http.Request, 
 	if pm != nil && pm.edges != nil {
 		mode := pm.edges.edgeClientIPCheckMode(decision.NodeID)
 		if mode != "" {
-		boundClientIP = normalizeEdgeBindIP(clientIP)
+			boundClientIP = normalizeEdgeBindIP(clientIP)
 			if boundClientIP != "" && mode == edgeIPModeCompatible {
 				ipCheckMode = mode
 			}
@@ -370,6 +370,12 @@ func writeEdgePlaybackRedirectWithGuard(w http.ResponseWriter, r *http.Request, 
 	redirectURL := strings.TrimRight(decision.PublicURL, "/") + edgeTicketPathPrefix + sealed + "/" + filename
 	if pm != nil && pm.shares != nil && shareTokenHash != "" {
 		pm.shares.markEdgePlayback(shareTokenHash, decision.NodeID, decision.NodeName)
+	}
+	if tracker := requestLogAuditTrackerFromContext(r.Context()); tracker != nil {
+		tracker.SetNodeID(decision.NodeID)
+		if shareUserID > 0 {
+			tracker.SetShareUserID(shareUserID)
+		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Yundu-Edge-Node", decision.NodeName)

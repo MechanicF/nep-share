@@ -46,7 +46,19 @@ const (
 // Query strings, request/response headers other than the sanitized User-Agent,
 // cookies, tokens and bodies are deliberately excluded.
 type requestLogEvent struct {
-	SiteID            int64
+	SiteID int64
+	// ShareUserID is the authenticated share user (or personal-route
+	// owner) behind the request; 0 when none is known (anonymous,
+	// pre-login, blocked, or pure passthrough without a route owner).
+	ShareUserID int64
+	// NodeID is the edge node the request was routed to; 0 = master
+	// served it directly.
+	NodeID int64
+	// BytesOut is the response body bytes the master itself wrote to
+	// the client. This is NOT edge-node streaming traffic (that is
+	// traffic_logs.bytes_out, reported by agents); a 307 to a node
+	// records only the small redirect body here.
+	BytesOut          int64
 	SiteName          string
 	ResourceCategory  string
 	StatusCode        int
@@ -63,6 +75,9 @@ type requestLogEvent struct {
 type RequestLog struct {
 	ID                int64  `json:"id"`
 	SiteID            int64  `json:"site_id"`
+	ShareUserID       int64  `json:"share_user_id"`
+	NodeID            int64  `json:"node_id"`
+	BytesOut          int64  `json:"bytes_out"`
 	SiteName          string `json:"site_name"`
 	ResourceCategory  string `json:"resource_category"`
 	StatusCode        int    `json:"status_code"`
@@ -153,7 +168,7 @@ func (d *DB) EnqueueRequestLog(event requestLogEvent) {
 	if !settings.LogWriteColo {
 		event.InboundColo, event.OutboundColo = "", ""
 	}
-	if event.SiteID <= 0 || event.ResourceCategory != "" && !validRequestLogCategory(event.ResourceCategory) ||
+	if event.SiteID <= 0 || event.ShareUserID < 0 || event.NodeID < 0 || event.BytesOut < 0 || event.ResourceCategory != "" && !validRequestLogCategory(event.ResourceCategory) ||
 		event.StatusCode != 0 && (event.StatusCode < 100 || event.StatusCode > 599) ||
 		len(event.SiteName) > requestLogMaxSiteNameBytes || len(event.ClientIP) > requestLogMaxClientIPBytes ||
 		len(event.UserAgent) > requestLogMaxUserAgentBytes || len(event.UpstreamUserAgent) > requestLogMaxUserAgentBytes || len(event.BackendAddress) > maxDynamicTargetURLBytes || event.Method == "" || len(event.Method) > 16 || event.Path == "" || len(event.Path) > requestLogMaxPathBytes {
@@ -263,12 +278,12 @@ func (d *DB) ListRequestLogs(filter RequestLogFilter) ([]RequestLog, error) {
 		conditions = append(conditions, "status_code BETWEEN 500 AND 599")
 	}
 	if filter.Query != "" {
-		conditions = append(conditions, `(instr(lower(request_logs.site_name), lower(?))>0 OR instr(lower(COALESCE(sites.name, '')), lower(?))>0 OR instr(lower(request_logs.client_ip), lower(?))>0 OR instr(lower(request_logs.user_agent), lower(?))>0 OR instr(lower(request_logs.upstream_user_agent), lower(?))>0 OR instr(lower(request_logs.backend_address), lower(?))>0 OR instr(lower(request_logs.path), lower(?))>0 OR CAST(request_logs.status_code AS TEXT)=?)`)
-		for range 8 {
+		conditions = append(conditions, `(instr(lower(request_logs.site_name), lower(?))>0 OR instr(lower(COALESCE(sites.name, '')), lower(?))>0 OR instr(lower(request_logs.client_ip), lower(?))>0 OR instr(lower(request_logs.user_agent), lower(?))>0 OR instr(lower(request_logs.upstream_user_agent), lower(?))>0 OR instr(lower(request_logs.backend_address), lower(?))>0 OR instr(lower(request_logs.path), lower(?))>0 OR CAST(request_logs.status_code AS TEXT)=? OR CAST(request_logs.share_user_id AS TEXT)=? OR CAST(request_logs.node_id AS TEXT)=?)`)
+		for range 10 {
 			args = append(args, filter.Query)
 		}
 	}
-	query := `SELECT request_logs.id, request_logs.site_id, request_logs.site_name, request_logs.resource_category, request_logs.status_code, request_logs.client_ip, request_logs.user_agent, request_logs.upstream_user_agent, request_logs.backend_address, request_logs.method, request_logs.path, request_logs.timeline_at_ms, request_logs.inbound_colo, request_logs.outbound_colo FROM request_logs LEFT JOIN sites ON sites.id=request_logs.site_id`
+	query := `SELECT request_logs.id, request_logs.site_id, request_logs.share_user_id, request_logs.node_id, request_logs.bytes_out, request_logs.site_name, request_logs.resource_category, request_logs.status_code, request_logs.client_ip, request_logs.user_agent, request_logs.upstream_user_agent, request_logs.backend_address, request_logs.method, request_logs.path, request_logs.timeline_at_ms, request_logs.inbound_colo, request_logs.outbound_colo FROM request_logs LEFT JOIN sites ON sites.id=request_logs.site_id`
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ") // #nosec G202 -- conditions are fixed SQL fragments selected from validated filters; values remain parameters.
 	}
@@ -282,7 +297,7 @@ func (d *DB) ListRequestLogs(filter RequestLogFilter) ([]RequestLog, error) {
 	logs := make([]RequestLog, 0)
 	for rows.Next() {
 		var entry RequestLog
-		if err := rows.Scan(&entry.ID, &entry.SiteID, &entry.SiteName, &entry.ResourceCategory, &entry.StatusCode, &entry.ClientIP, &entry.UserAgent, &entry.UpstreamUserAgent, &entry.BackendAddress, &entry.Method, &entry.Path, &entry.RecordedAtMS, &entry.InboundColo, &entry.OutboundColo); err != nil {
+		if err := rows.Scan(&entry.ID, &entry.SiteID, &entry.ShareUserID, &entry.NodeID, &entry.BytesOut, &entry.SiteName, &entry.ResourceCategory, &entry.StatusCode, &entry.ClientIP, &entry.UserAgent, &entry.UpstreamUserAgent, &entry.BackendAddress, &entry.Method, &entry.Path, &entry.RecordedAtMS, &entry.InboundColo, &entry.OutboundColo); err != nil {
 			return nil, err
 		}
 		if entry.ResourceCategory == requestLogCategoryPlayback && isRequestLogPlaybackActivityPath(entry.Path) {
@@ -322,8 +337,8 @@ func (d *DB) writeRequestLogBatch(batch []queuedRequestLog) (int, error) {
 	defer tx.Rollback()
 	statement, err := tx.Prepare(`
 		INSERT INTO request_logs
-			(site_id, site_name, resource_category, status_code, client_ip, user_agent, upstream_user_agent, backend_address, inbound_colo, outbound_colo, method, path, recorded_at_ms, timeline_at_ms)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			(site_id, share_user_id, node_id, bytes_out, site_name, resource_category, status_code, client_ip, user_agent, upstream_user_agent, backend_address, inbound_colo, outbound_colo, method, path, recorded_at_ms, timeline_at_ms)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 		WHERE EXISTS (SELECT 1 FROM sites WHERE id=?)`)
 	if err != nil {
 		return 0, err
@@ -334,6 +349,9 @@ func (d *DB) writeRequestLogBatch(batch []queuedRequestLog) (int, error) {
 		event := queued.event
 		result, err := statement.Exec(
 			event.SiteID,
+			event.ShareUserID,
+			event.NodeID,
+			event.BytesOut,
 			event.SiteName,
 			event.ResourceCategory,
 			event.StatusCode,
@@ -537,6 +555,53 @@ func requestLogColo(cfRay string) string {
 type requestLogResponseWriter struct {
 	http.ResponseWriter
 	statusCode int
+	bytesOut   int64
+}
+
+// requestLogAuditTracker carries audit attribution (share user, edge
+// node) decided deep in the handler back to the deferred request-log
+// write. Zero values mean unknown/master.
+type requestLogAuditTracker struct {
+	mu          sync.RWMutex
+	shareUserID int64
+	nodeID      int64
+}
+
+func (t *requestLogAuditTracker) SetShareUserID(id int64) {
+	if t == nil || id <= 0 {
+		return
+	}
+	t.mu.Lock()
+	t.shareUserID = id
+	t.mu.Unlock()
+}
+
+func (t *requestLogAuditTracker) SetNodeID(id int64) {
+	if t == nil || id <= 0 {
+		return
+	}
+	t.mu.Lock()
+	t.nodeID = id
+	t.mu.Unlock()
+}
+
+func (t *requestLogAuditTracker) Get() (int64, int64) {
+	if t == nil {
+		return 0, 0
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.shareUserID, t.nodeID
+}
+
+type requestLogAuditContextKey struct{}
+
+func requestLogAuditTrackerFromContext(ctx context.Context) *requestLogAuditTracker {
+	if ctx == nil {
+		return nil
+	}
+	tracker, _ := ctx.Value(requestLogAuditContextKey{}).(*requestLogAuditTracker)
+	return tracker
 }
 
 type backendAddressContextKey struct{}
@@ -588,7 +653,13 @@ func (w *requestLogResponseWriter) Write(payload []byte) (int, error) {
 	if w.statusCode == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
-	return w.ResponseWriter.Write(payload)
+	n, err := w.ResponseWriter.Write(payload)
+	w.bytesOut += int64(n)
+	return n, err
+}
+
+func (w *requestLogResponseWriter) BytesOut() int64 {
+	return w.bytesOut
 }
 
 func (w *requestLogResponseWriter) StatusCode() int {
