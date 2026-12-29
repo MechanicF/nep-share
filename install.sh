@@ -3454,8 +3454,8 @@ do_agent() (
         https://*|http://*) ;;
         *) fail "--master 必须是有效的 http(s):// 主机地址" ;;
     esac
+    # shellcheck disable=SC1003 -- pattern intentionally matches a literal backslash
     case "$AGENT_MASTER" in
-        # shellcheck disable=SC1003 -- pattern intentionally matches a literal backslash
         *[[:space:]]*|*'"'*|*"'"*|*'#'*|*';'*|*'$'*|*'`'*|*'\'*)
             fail "--master 包含非法字符" ;;
     esac
