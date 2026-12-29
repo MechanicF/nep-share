@@ -82,7 +82,7 @@ func loadBrutalConfig() *brutalConfig {
 }
 
 func readBrutalUpMbps(path string) (int, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 G703 -- operator-configured env file path (flag/env/default), not request input
 	if err != nil {
 		return 0, err
 	}

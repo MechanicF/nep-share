@@ -233,7 +233,7 @@ func validateRedeemSiteIDs(db *DB, rawIDs []int64) ([]int64, error) {
 		placeholders[i] = "?"
 		args[i] = sid
 	}
-	rows, err := db.db.Query(`SELECT id FROM sites WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	rows, err := db.db.Query(`SELECT id FROM sites WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...) // #nosec G202 -- only "?" placeholders concatenated, ids passed as parameters
 	if err != nil {
 		return nil, err
 	}

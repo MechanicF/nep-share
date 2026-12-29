@@ -39,7 +39,14 @@ func applyBrutalToConn(conn net.Conn, cfg *brutalConfig) error {
 	rate := uint64(cfg.upMbps) * 1000000 / 8 // bytes/s
 	var params [12]byte
 	binary.LittleEndian.PutUint64(params[0:8], rate)
-	binary.LittleEndian.PutUint32(params[8:12], uint32(cfg.gain))
+	gain := cfg.gain
+	if gain < 0 {
+		gain = 0
+	}
+	if gain > math.MaxUint32 {
+		gain = math.MaxUint32
+	}
+	binary.LittleEndian.PutUint32(params[8:12], uint32(gain)) // #nosec G115 -- gain clamped to uint32 range above
 
 	var ctrlErr error
 	if err := rawConn.Control(func(fd uintptr) {
