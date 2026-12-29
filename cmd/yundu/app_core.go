@@ -12,36 +12,50 @@ import (
 )
 
 type App struct {
-	telegramConfigMu  sync.RWMutex
-	telegramStatusMu  sync.RWMutex
-	telegramStatus    telegramBotStatus
-	db                *DB
-	dbPath            string
-	pm                *ProxyManager
-	backupMu          sync.Mutex
-	siteLifecycleMu   sync.Mutex
-	setupTokenMu      sync.Mutex
-	setupToken        string
-	loginLimiter      *loginRateLimiter
-	loginLimiterOnce  sync.Once
-	trustedProxies    []*net.IPNet
-	clientIPRegions   *clientIPRegionResolver
-	ip2region         *ip2regionManager
-	speedtest         *speedtestManager
-	panelHost         string
-	routeDomain       string
-	routeDirect       bool
-	panelTLSEnabled   bool
-	panelCertificates *panelCertificateManager
-	edgeAutoHTTPS     *edgeAutoHTTPSManager
-	panelBindLoopback bool
-	panelBindHost     string
-	panelListenPort   int
-	panelDNSResolver  panelEndpointResolver
-	dynamicRouteKey   []byte
-	restartCh         chan struct{}
-	restartOnce       sync.Once
-	restartPending    atomic.Bool
+	telegramConfigMu sync.RWMutex
+	telegramStatusMu sync.RWMutex
+	telegramStatus   telegramBotStatus
+	db               *DB
+	dbPath           string
+	pm               *ProxyManager
+	backupMu         sync.Mutex
+	siteLifecycleMu  sync.Mutex
+	setupTokenMu     sync.Mutex
+	setupToken       string
+	loginLimiter     *loginRateLimiter
+	loginLimiterOnce sync.Once
+	// heartbeatLimiter throttles failed agent-heartbeat authentication
+	// (keyed by client IP + node ID) so token guessing / credential
+	// spray against /api/agent/heartbeat is not unlimited.
+	heartbeatLimiter     *loginRateLimiter
+	heartbeatLimiterOnce sync.Once
+	trustedProxies       []*net.IPNet
+	clientIPRegions      *clientIPRegionResolver
+	ip2region            *ip2regionManager
+	speedtest            *speedtestManager
+	panelHost            string
+	routeDomain          string
+	routeDirect          bool
+	panelTLSEnabled      bool
+	panelCertificates    *panelCertificateManager
+	edgeAutoHTTPS        *edgeAutoHTTPSManager
+	panelBindLoopback    bool
+	panelBindHost        string
+	panelListenPort      int
+	panelDNSResolver     panelEndpointResolver
+	dynamicRouteKey      []byte
+	restartCh            chan struct{}
+	restartOnce          sync.Once
+	restartPending       atomic.Bool
+}
+
+func (a *App) agentHeartbeatLimiter() *loginRateLimiter {
+	a.heartbeatLimiterOnce.Do(func() {
+		if a.heartbeatLimiter == nil {
+			a.heartbeatLimiter = newLoginRateLimiter()
+		}
+	})
+	return a.heartbeatLimiter
 }
 
 func (a *App) requestRestart() {

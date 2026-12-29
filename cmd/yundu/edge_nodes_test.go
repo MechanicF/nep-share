@@ -6,12 +6,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -1074,45 +1072,11 @@ func TestEdgeAgentHealthAndRemoteUpgrade(t *testing.T) {
 	masterServer := httptest.NewServer(http.HandlerFunc(app.handleAgentHeartbeat))
 	defer masterServer.Close()
 
-	assetName, err := edgeAgentAssetName()
-	if err != nil {
-		t.Fatalf("edgeAgentAssetName: %v", err)
-	}
-	newBinaryPayload := []byte("meridian-binary-v9.9.9-test-payload")
-	sumBytes := sha256.Sum256(newBinaryPayload)
-	validSum := hex.EncodeToString(sumBytes[:])
-	badSum := strings.Repeat("0", 64)
-	serveBadSum := false
-
-	releaseServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v9.9.9/SHA256SUMS":
-			if serveBadSum {
-				_, _ = fmt.Fprintf(w, "%s  %s\n", badSum, assetName)
-			} else {
-				_, _ = fmt.Fprintf(w, "%s  %s\n", validSum, assetName)
-			}
-		case "/v9.9.9/" + assetName:
-			_, _ = w.Write(newBinaryPayload)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer releaseServer.Close()
-
-	exePath := filepath.Join(t.TempDir(), "meridian-agent-test")
-	if err := os.WriteFile(exePath, []byte("old-binary"), 0o755); err != nil {
-		t.Fatalf("write fake exe: %v", err)
-	}
-
 	agent := newEdgeAgent(edgeAgentConfig{
-		MasterURL:      masterServer.URL,
-		NodeID:         node.ID,
-		Token:          nodeToken,
-		Port:           19090,
-		ReleaseBaseURL: releaseServer.URL,
-		ReleaseClient:  releaseServer.Client(),
-		ExecutablePath: exePath,
+		MasterURL: masterServer.URL,
+		NodeID:    node.ID,
+		Token:     nodeToken,
+		Port:      19090,
 	})
 	agent.masterClient = masterServer.Client()
 
@@ -1141,20 +1105,9 @@ func TestEdgeAgentHealthAndRemoteUpgrade(t *testing.T) {
 		t.Fatalf("expected resolved ProbeSite latency > 0, got %+v", nodesResp[0].UpstreamLatencies)
 	}
 
-	// 2. SHA-256 mismatch must fail cleanly and preserve old binary
-	serveBadSum = true
-	if err := agent.performSelfUpgrade(context.Background(), "v9.9.9"); err == nil {
-		t.Fatalf("expected SHA-256 mismatch error")
-	}
-	gotOld, _ := os.ReadFile(exePath)
-	if string(gotOld) != "old-binary" {
-		t.Fatalf("binary must remain untouched on checksum mismatch, got %q", string(gotOld))
-	}
-
-	// 3. Remote upgrade is disabled in this fork: the Master API must
+	// 2. Remote upgrade is disabled in this fork: the Master API must
 	// reject it and a heartbeat must not deliver any upgrade instruction,
 	// so the agent binary stays untouched and no restart is signalled.
-	serveBadSum = false
 	upgRec := httptest.NewRecorder()
 	app.handleEdgeNodeByID(upgRec, httptest.NewRequest(
 		http.MethodPost,
@@ -1174,14 +1127,6 @@ func TestEdgeAgentHealthAndRemoteUpgrade(t *testing.T) {
 		t.Fatalf("agent must not restart for a rejected remote upgrade")
 	case <-time.After(300 * time.Millisecond):
 	}
-	gotNew, err := os.ReadFile(exePath)
-	if err != nil {
-		t.Fatalf("read binary after rejected upgrade: %v", err)
-	}
-	if string(gotNew) != "old-binary" {
-		t.Fatalf("binary must remain untouched after rejected upgrade, got %q", string(gotNew))
-	}
-	_ = newBinaryPayload
 }
 
 func TestEdgeNodeAlertMonitorTransitions(t *testing.T) {

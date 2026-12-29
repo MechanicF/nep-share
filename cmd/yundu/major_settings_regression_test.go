@@ -169,101 +169,34 @@ func TestAdministratorTenCharacterPasswordPolicy(t *testing.T) {
 		}
 	}
 }
-func TestReleaseCheckRejectsUnexpectedVersions(t *testing.T) {
-	for _, test := range []struct {
-		tag     string
-		preview bool
-		ok      bool
-	}{{"v1.13.0", false, true}, {"v1.12.4", false, true}, {"v1.13.0-rc1", false, false}, {"v1.13.0", true, false}, {"../../payload", false, false}} {
-		t.Run(test.tag, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": test.tag, "prerelease": test.preview, "body": "notes", "html_url": "javascript:bad"})
-			}))
-			defer server.Close()
-			release, err := fetchUpdateRelease(context.Background(), server.Client(), server.URL, "v1.12.4")
-			if (err == nil) != test.ok {
-				t.Fatalf("result=%+v err=%v", release, err)
-			}
-			if test.ok {
-				if !strings.HasPrefix(release.URL, "https://github.com/"+releaseRepo+"/releases/tag/") {
-					t.Fatal("untrusted release URL")
-				}
-				if release.Available != (test.tag == "v1.13.0") {
-					t.Fatal("incorrect version comparison")
-				}
-			}
-		})
+func TestPanelSelfUpdateDisabled(t *testing.T) {
+	app := &App{}
+	// Check endpoint: explicit 503, never a release fetch.
+	rec := httptest.NewRecorder()
+	app.handleSystemUpdateCheck(rec, httptest.NewRequest(http.MethodGet, "/api/system/update/check", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("update check status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if versionNewer("v1.9.99", "v1.10.0") || versionNewer("v1.13.0", "unknown") || versionNewer("v99999999999999999999999.0.0", "v1.0.0") {
-		t.Fatal("invalid version compared as newer")
+	// Status endpoint: unavailable state for stale clients.
+	rec = httptest.NewRecorder()
+	app.handleSystemUpdate(rec, httptest.NewRequest(http.MethodGet, "/api/system/update", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "unavailable") {
+		t.Fatalf("update status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if !versionNewer("v1.13.6", "v1.13.5-account-preview.20261013") {
-		t.Fatal("preview build should be upgradeable to a newer stable release")
+	// Trigger endpoint: 403.
+	rec = httptest.NewRecorder()
+	app.handleSystemUpdate(rec, httptest.NewRequest(http.MethodPost, "/api/system/update", strings.NewReader(`{"version":"v9.9.9"}`)))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("update trigger status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if versionNewer("v1.13.5", "v1.13.5-account-preview.20261013") {
-		t.Fatal("preview build should not be upgraded to the same stable version")
+	// The update-agent subcommand was removed and must fail loudly
+	// instead of falling through to starting the panel server.
+	handled, err := runCommandLine([]string{"update-agent", "--socket", "/run/meridian-updater/control.sock", "--installer", "/usr/local/libexec/meridian/install.sh"}, strings.NewReader(""), io.Discard)
+	if !handled || err == nil {
+		t.Fatalf("update-agent handled=%v err=%v", handled, err)
 	}
 }
-func TestUpdateAgentSerializesJobsAndReportsFailure(t *testing.T) {
-	for _, runErr := range []error{nil, errors.New("internal sensitive detail")} {
-		started := make(chan string, 1)
-		finish := make(chan struct{})
-		agent := &updateAgent{job: updateJob{State: "idle"}, run: func(version string) error { started <- version; <-finish; return runErr }}
-		post := func(body string) *httptest.ResponseRecorder {
-			w := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodPost, "/update", strings.NewReader(body))
-			req = req.WithContext(context.WithValue(req.Context(), peerUIDContextKey{}, uint32(0)))
-			agent.ServeHTTP(w, req)
-			return w
-		}
-		if w := post(`{"version":"v1.13.0","command":"arbitrary"}`); w.Code != 400 {
-			t.Fatal("unknown field accepted")
-		}
-		if w := post(`{"version":"v1.13.0;id"}`); w.Code != 400 {
-			t.Fatal("invalid version accepted")
-		}
-		if w := post(`{"version":"v1.13.0"}`); w.Code != 202 {
-			t.Fatalf("start status %d", w.Code)
-		}
-		if version := <-started; version != "v1.13.0" {
-			t.Fatal("wrong version")
-		}
-		if w := post(`{"version":"v1.13.0"}`); w.Code != 409 {
-			t.Fatal("duplicate update accepted")
-		}
-		close(finish)
-		deadline := time.After(time.Second)
-		ticker := time.NewTicker(time.Millisecond)
-		defer ticker.Stop()
-	wait:
-		for {
-			select {
-			case <-deadline:
-				t.Fatal("update did not finish")
-			case <-ticker.C:
-				agent.mu.Lock()
-				state := agent.job.State
-				agent.mu.Unlock()
-				if state != "running" {
-					break wait
-				}
-			}
-		}
-		w := httptest.NewRecorder()
-		agent.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/update", nil))
-		var job updateJob
-		if err := json.Unmarshal(w.Body.Bytes(), &job); err != nil {
-			t.Fatal(err)
-		}
-		want := "completed"
-		if runErr != nil {
-			want = "failed"
-		}
-		if job.State != want || strings.Contains(job.Message, "sensitive") {
-			t.Fatalf("job=%+v", job)
-		}
-	}
-}
+
 func TestDirectPlaybackInfoKeepsMetadataAndAbsolutizesMedia(t *testing.T) {
 	input := `{"MediaSources":[{"DirectStreamUrl":"/emby/Videos/1/stream?api_key=client","TranscodingUrl":"https://cloud.example/video.m3u8","RequiredHttpHeaders":{"Referer":"https://cloud.example/"}}],"ImageUrl":"/Items/1/Images/Primary"}`
 	request := httptest.NewRequest(http.MethodPost, "https://origin.example/emby/Items/1/PlaybackInfo?secret=origin", nil)

@@ -278,7 +278,7 @@ func (a *App) buildMasterNodeView(origin string) EdgeNode {
 			}
 		}
 		speedMetrics = a.pm.edges.speedMetricsMapCopyLocked(0)
-		ispHealth, anyCircuitTripped = buildISPHealthViews(a.pm.edges.master.ispHealth)
+		ispHealth, anyCircuitTripped = buildISPHealthViews(a.pm.edges.master.ispHealth, time.Now())
 		a.pm.edges.mu.RUnlock()
 	}
 

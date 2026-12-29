@@ -601,9 +601,11 @@ func (t *requestLogAuditTracker) SetNodeID(id int64) {
 	t.mu.Unlock()
 }
 
-// SetDiagnostic records a PlaybackInfo rewrite rejection reason for
-// the deferred request-log write. Empty values never erase a prior
-// diagnostic.
+// SetDiagnostic records a PlaybackInfo rewrite outcome for the
+// deferred request-log write: a bare diagnostic code means the
+// rewrite was rejected, a "fallback_switch:" prefix means the
+// primary rewrite failed but the automatic URL-proxy fallback
+// succeeded. Empty values never erase a prior diagnostic.
 func (t *requestLogAuditTracker) SetDiagnostic(diagnostic, fingerprint string) {
 	if t == nil || diagnostic == "" {
 		return

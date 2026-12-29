@@ -36,14 +36,11 @@ const (
 )
 
 type edgeAgentConfig struct {
-	MasterURL      string
-	NodeID         int64
-	Token          string
-	BindAddr       string
-	Port           int
-	ReleaseBaseURL string
-	ReleaseClient  *http.Client
-	ExecutablePath string
+	MasterURL string
+	NodeID    int64
+	Token     string
+	BindAddr  string
+	Port      int
 }
 
 func firstNonEmptyEnv(keys ...string) string {

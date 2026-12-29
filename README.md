@@ -187,7 +187,7 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -o yundu ./cmd/yundu
 
 ## 版本与开源致谢
 
-- 最新发布：`v1.9.3-nep.31` · [完整更新记录](CHANGELOG.md) · [Releases](https://github.com/MechanicF/nep-share/releases)
+- 最新发布：`v1.9.3-nep.32-rc10` · [完整更新记录](CHANGELOG.md) · [Releases](https://github.com/MechanicF/nep-share/releases)
 - **版本号说明**：`v1.9.3-nep.31` 里 `v1.9.3` 是上游 Yundu 的基线版本，`-nep.31` 是本 fork 在该基线上的第 31 次修订；只升 `-nep.N` 不动基线，基线升级时另行说明。
 - **开源协议**：[MIT License](LICENSE)
 - **致谢上游**：NEP Share 基于 [SonthyR/EMBY](https://github.com/SonthyR/EMBY)（Yundu）二次开发，Yundu 基于 [snnabb/Meridian](https://github.com/snnabb/Meridian) `v1.14.2`（MIT）二次开发，完整保留原作者版权声明；上游原始说明见 [docs/MERIDIAN-README.md](docs/MERIDIAN-README.md)。

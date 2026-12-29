@@ -24,7 +24,7 @@ func runCommandLine(args []string, input io.Reader, output io.Writer) (bool, err
 	switch args[0] {
 	case "--version", "-v":
 		if len(args) == 2 && args[1] == "--features" {
-			_, err := fmt.Fprintln(output, "panel-updater-v1\nmanaged-tls-v1\nshared-ingress-v2\nedge-agent-v1")
+			_, err := fmt.Fprintln(output, "managed-tls-v1\nshared-ingress-v2\nedge-agent-v1")
 			return true, err
 		}
 		if len(args) != 1 {
@@ -38,7 +38,9 @@ func runCommandLine(args []string, input io.Reader, output io.Writer) (bool, err
 		}
 		return true, runHealthcheckCommand()
 	case "update-agent":
-		return true, runUpdateAgent(args[1:])
+		// Removed in rc10: an old systemd unit/socket must fail loudly
+		// instead of falling through to starting the panel server.
+		return true, errors.New("update-agent was removed in this fork; panel self-update is disabled, deploy new fork builds manually")
 	case "agent":
 		return true, runEdgeAgentCommand(args[1:])
 	case "tls":

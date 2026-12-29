@@ -860,7 +860,18 @@ func rewriteDynamicStructuredResponseAccepted(resp *http.Response, issuer *dynam
 		}
 		fallback, fallbackErr := rewriteAutomaticPlaybackInfoResponse(payload, fallbackSession)
 		if fallbackErr == nil {
-			log.Printf("[%s] PlaybackInfo switched to automatic URL proxy fallback: diagnostic=%s", issuer.site.Name, playbackInfoRewriteDiagnosticCode(err))
+			diagnostic := playbackInfoRewriteDiagnosticCode(err)
+			log.Printf("[%s] PlaybackInfo switched to automatic URL proxy fallback: diagnostic=%s", issuer.site.Name, diagnostic)
+			// Persist the switch (not just rejections) on the request_logs
+			// row: a site silently running on fallback is otherwise
+			// invisible after container logs rotate. The fallback_switch:
+			// prefix distinguishes a successful switch from a rejection,
+			// which keeps the bare diagnostic code.
+			if resp.Request != nil {
+				if tracker := requestLogAuditTrackerFromContext(resp.Request.Context()); tracker != nil {
+					tracker.SetDiagnostic("fallback_switch:"+diagnostic, playbackInfoRewriteDiagnosticFingerprint(err))
+				}
+			}
 			session = fallbackSession
 			rewritten = fallback
 			err = nil

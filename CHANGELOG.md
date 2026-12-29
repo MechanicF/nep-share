@@ -1,5 +1,16 @@
 # 更新记录
 
+## v1.9.3-nep.32-rc10
+
+- 面板节点安装命令改指 fork 仓并带 MERIDIAN_REPO=MechanicF/nep-share，节点 token 不再经过上游 install.sh；install.sh 默认 REPO 改为 fork。
+- PlaybackInfo 自动 fallback 切换事件落 request_logs（diagnostic 加 fallback_switch: 前缀区分拒绝），不再只打容器日志。
+- 删除面板自更新与 agent 远程自升级的死代码（update-agent 守护、release 拉取、UI 升级流程）；端点保留明确拒绝，update-agent 子命令明确报错。
+- 熔断 trip 增加时效过期：15 分钟无新探测报告不再排除节点。
+- share 登录加 IP+账号双键限流；agent heartbeat 认证失败加 IP+节点限流。
+- Brutal 速率上限 10000 Mbps 并采样记录 apply 结果；WebSocket 上游 dialer 钉 BBR。
+- balance 负载计入 agent 上报的 activeStreams；pinned/会话锁定节点与 quota 对称地检查 ISP 熔断。
+- appVersion 源码与发布元数据同步到当前版本，Dockerfile 构建校验 VERSION 与二进制自报一致。
+
 ## v1.9.3-nep.31
 
 - gosec G202 误报加 #nosec 注释：cmd/yundu/edge_nodes.go 的 DELETE … NOT IN 查询只拼接 "?" 占位符，节点 ID 全部作为参数传入，无 SQL 注入风险；CI 的 Security lint（gosec）因此失败，注释后通过。

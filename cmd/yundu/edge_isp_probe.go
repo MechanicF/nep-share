@@ -484,8 +484,37 @@ type ispHealthState struct {
 	tripped         bool
 	trippedAt       time.Time
 	lastCheckedAt   time.Time
-	alertNotified   bool
-	targets         []agentISPProbeTargetResult
+	// lastReportAt is master-clock time of the newest applied probe
+	// report for this group; it drives trip expiry below.
+	lastReportAt  time.Time
+	alertNotified bool
+	targets       []agentISPProbeTargetResult
+}
+
+// ispTripExpiry bounds how long a circuit-breaker trip keeps excluding
+// a node without fresh probe evidence. Probes normally report every
+// 30s (180s while tripped), so 15 minutes of silence means the probe
+// loop/agent is dead, not that the line is still blocked; excluding
+// the node forever on stale evidence is worse than re-admitting it
+// (a genuinely blocked node simply re-trips on the next reports).
+const ispTripExpiry = 15 * time.Minute
+
+// trippedActive reports whether the trip still excludes the node at
+// now. A zero lastReportAt (state created before expiry tracking, or
+// tripped by a path that never recorded a report) falls back to
+// trippedAt so the trip still expires instead of lasting forever.
+func (st *ispHealthState) trippedActive(now time.Time) bool {
+	if st == nil || !st.tripped {
+		return false
+	}
+	last := st.lastReportAt
+	if last.IsZero() {
+		last = st.trippedAt
+	}
+	if last.IsZero() {
+		return true
+	}
+	return now.Sub(last) <= ispTripExpiry
 }
 
 type ispProbeAlert struct {
@@ -512,7 +541,7 @@ type edgeISPHealthView struct {
 	Targets        []agentISPProbeTargetResult `json:"targets,omitempty"`
 }
 
-func buildISPHealthViews(health map[string]*ispHealthState) ([]edgeISPHealthView, bool) {
+func buildISPHealthViews(health map[string]*ispHealthState, now time.Time) ([]edgeISPHealthView, bool) {
 	if len(health) == 0 {
 		return nil, false
 	}
@@ -530,12 +559,12 @@ func buildISPHealthViews(health map[string]*ispHealthState) ([]edgeISPHealthView
 			ReachableCount: st.reachableCount,
 			TotalCount:     st.totalCount,
 			ConsecFails:    st.consecFails,
-			Tripped:        st.tripped,
+			Tripped:        st.trippedActive(now),
 		}
 		if len(st.targets) > 0 {
 			v.Targets = append([]agentISPProbeTargetResult(nil), st.targets...)
 		}
-		if st.tripped {
+		if st.trippedActive(now) {
 			anyTripped = true
 			if !st.trippedAt.IsZero() {
 				v.TrippedAt = st.trippedAt.UTC().Format(time.RFC3339)
@@ -552,19 +581,17 @@ func buildISPHealthViews(health map[string]*ispHealthState) ([]edgeISPHealthView
 	return views, anyTripped
 }
 
-func isISPTrippedInMap(health map[string]*ispHealthState, group string) bool {
+func isISPTrippedInMap(health map[string]*ispHealthState, group string, now time.Time) bool {
 	if len(health) == 0 {
 		return false
 	}
 	switch group {
 	case ispGroupCT, ispGroupCU, ispGroupCM:
-		st := health[group]
-		return st != nil && st.tripped
+		return health[group].trippedActive(now)
 	case ispGroupOther:
 		// In "other", only exclude a node if ALL 3 mainland ISPs are tripped (whole-IP block).
 		for _, g := range probeableISPGroups {
-			st := health[g]
-			if st == nil || !st.tripped {
+			if !health[g].trippedActive(now) {
 				return false
 			}
 		}
@@ -574,9 +601,9 @@ func isISPTrippedInMap(health map[string]*ispHealthState, group string) bool {
 	}
 }
 
-func anyISPTrippedInMap(health map[string]*ispHealthState) bool {
+func anyISPTrippedInMap(health map[string]*ispHealthState, now time.Time) bool {
 	for _, g := range probeableISPGroups {
-		if st := health[g]; st != nil && st.tripped {
+		if health[g].trippedActive(now) {
 			return true
 		}
 	}
@@ -696,6 +723,7 @@ func (rt *edgeNodeRuntime) applyISPProbeReportLocked(
 		}
 		st.reachableCount = max(0, res.ReachableCount)
 		st.totalCount = res.TotalCount
+		st.lastReportAt = now
 		if res.CheckedAtUnix > 0 {
 			st.lastCheckedAt = time.Unix(res.CheckedAtUnix, 0)
 		} else {
@@ -1169,7 +1197,7 @@ func runMasterISPProbeMonitor(ctx context.Context, rt *edgeNodeRuntime) {
 			rt.probeMasterISPOnce(ctx)
 			rt.mu.RLock()
 			iv := rt.ispProbe.IntervalSec
-			if anyISPTrippedInMap(rt.master.ispHealth) {
+			if anyISPTrippedInMap(rt.master.ispHealth, time.Now()) {
 				iv = rt.ispProbe.RecoveryIntervalSec
 			}
 			rt.mu.RUnlock()

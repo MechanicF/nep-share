@@ -48,13 +48,16 @@ const (
 	edgeMaxTicketBytes              = 16 << 10
 	edgeHeartbeatBodyLimit          = 1 << 20
 	edgeNodeDefaultPort             = 19090
-	edgeInstallScriptRawBase        = "https://raw.githubusercontent.com/SonthyR/EMBY/master/install.sh"
-	ispSettingNonMainlandKey        = "_non_mainland"
-	ispSettingEdgeBindIPKey         = "_edge_bind_client_ip"
-	edgeIPMismatchAlertTTL          = 15 * time.Minute
-	ispStrategyPriority             = "priority"
-	ispStrategyBalance              = "balance"
-	speedtestMetricMaxAge           = 30 * 24 * time.Hour
+	// Install/uninstall commands must point at this fork, never upstream:
+	// the command carries the node token, and an upstream script would
+	// both see the token and install an upstream agent without fork fixes.
+	edgeInstallScriptRawBase = "https://raw.githubusercontent.com/MechanicF/nep-share/master/install.sh"
+	ispSettingNonMainlandKey = "_non_mainland"
+	ispSettingEdgeBindIPKey  = "_edge_bind_client_ip"
+	edgeIPMismatchAlertTTL   = 15 * time.Minute
+	ispStrategyPriority      = "priority"
+	ispStrategyBalance       = "balance"
+	speedtestMetricMaxAge    = 30 * 24 * time.Hour
 )
 
 func normalizeISPStrategy(raw string) (string, bool) {
@@ -702,7 +705,7 @@ func (n *edgeNodeLiveState) isISPTripped(group string) bool {
 	if n == nil || n.monitorISPOnly {
 		return false
 	}
-	return isISPTrippedInMap(n.ispHealth, group)
+	return isISPTrippedInMap(n.ispHealth, group, time.Now())
 }
 
 func (n *edgeNodeLiveState) routableForGroupAt(group string, now time.Time) bool {
@@ -1382,13 +1385,18 @@ func pickBalanceCandidateLocked(
 		}
 	}
 	loadFor := func(c balanceCandidate) int {
-		if hasShareCounts && len(watchingCounts) > 0 {
-			return watchingCounts[c.nodeID]
+		// Watching-session count (devices, from share activity) and the
+		// agent-reported activeStreams (connections, heartbeat) measure
+		// overlapping but different things: non-share/direct streams
+		// only appear in activeStreams, while one device with several
+		// range connections inflates it. Taking the max keeps a node
+		// busy with uncounted streams from looking idle without
+		// double-counting the same viewers.
+		load := c.fallbackStreams
+		if hasShareCounts && watchingCounts[c.nodeID] > load {
+			load = watchingCounts[c.nodeID]
 		}
-		if hasShareCounts && watchingCounts[c.nodeID] > 0 {
-			return watchingCounts[c.nodeID]
-		}
-		return c.fallbackStreams
+		return load
 	}
 	// Phase 1: fill each node in drag-sort order up to its cap.
 	for i := range candidates {
@@ -1461,6 +1469,31 @@ func (rt *edgeNodeRuntime) nodeDecisionByID(nodeID int64) (edgeRouteDecision, bo
 	defer rt.mu.RUnlock()
 	node := rt.nodes[nodeID]
 	if node == nil || !node.routableAt(now) {
+		return edgeRouteDecision{}, false
+	}
+	return edgeRouteDecision{
+		NodeID:    node.id,
+		NodeName:  node.name,
+		PublicURL: node.publicURL(),
+		Token:     node.tokenPlain,
+	}, true
+}
+
+// nodeDecisionForGroupByID is nodeDecisionByID plus the ISP circuit
+// breaker for the client's group. Pinned/session-locked edge_full
+// sites fail closed on quota (routableAt) but previously ignored ISP
+// trips, so a pinned node blocked for the client's carrier kept
+// receiving traffic that could only hang; now both exclusions apply
+// symmetrically. Cleanup paths keep using nodeCleanupDecisionByID.
+func (rt *edgeNodeRuntime) nodeDecisionForGroupByID(nodeID int64, group string) (edgeRouteDecision, bool) {
+	if rt == nil || nodeID <= 0 {
+		return edgeRouteDecision{}, false
+	}
+	now := time.Now()
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	node := rt.nodes[nodeID]
+	if node == nil || !node.routableForGroupAt(group, now) {
 		return edgeRouteDecision{}, false
 	}
 	return edgeRouteDecision{
@@ -2028,7 +2061,7 @@ func (a *App) edgeNodeInstallCommand(nodeID int64, listenPort int, token, origin
 	if listenPort <= 0 {
 		listenPort = edgeNodeDefaultPort
 	}
-	return fmt.Sprintf("bash <(curl -fsSL %s) agent --master %s --id %d --token %s --port %d",
+	return fmt.Sprintf("MERIDIAN_REPO=MechanicF/nep-share bash <(curl -fsSL %s) agent --master %s --id %d --token %s --port %d",
 		edgeInstallScriptRawBase, origin, nodeID, token, listenPort)
 }
 
@@ -2125,7 +2158,7 @@ func (a *App) buildEdgeNodeView(id int64, origin string, includeCommand bool) (E
 	token := state.tokenPlain
 	listenPort := state.effectiveListenPort()
 	view.SpeedMetrics = a.pm.edges.speedMetricsMapCopyLocked(state.id)
-	view.ISPHealth, view.AnyCircuitTripped = buildISPHealthViews(state.ispHealth)
+	view.ISPHealth, view.AnyCircuitTripped = buildISPHealthViews(state.ispHealth, time.Now())
 	a.pm.edges.mu.RUnlock()
 
 	if len(rawLatencies) > 0 && a.pm != nil {
@@ -3394,7 +3427,14 @@ func (a *App) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeID, err := strconv.ParseInt(strings.TrimSpace(r.Header.Get("X-Yundu-Node-ID")), 10, 64)
 	token := strings.TrimSpace(r.Header.Get("X-Yundu-Node-Token"))
+	heartbeatKey := "agent-heartbeat:" + strings.TrimSpace(requestClientIP(r, a.trustedProxies)) + ":" + strconv.FormatInt(nodeID, 10)
+	if allowed, retryAfter := a.agentHeartbeatLimiter().allow(heartbeatKey, time.Now()); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(retryAfter.Seconds()))))
+		a.jsonErr(w, http.StatusTooManyRequests, "too many failed heartbeat attempts")
+		return
+	}
 	if err != nil || nodeID <= 0 || token == "" {
+		a.agentHeartbeatLimiter().recordFailure(heartbeatKey, time.Now())
 		a.jsonErr(w, http.StatusUnauthorized, "missing agent credentials")
 		return
 	}
@@ -3415,9 +3455,11 @@ func (a *App) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 	a.pm.edges.mu.RUnlock()
 
 	if node == nil || !hmac.Equal([]byte(gotHash), []byte(expectedHash)) {
+		a.agentHeartbeatLimiter().recordFailure(heartbeatKey, time.Now())
 		a.jsonErr(w, http.StatusUnauthorized, "invalid agent credentials")
 		return
 	}
+	a.agentHeartbeatLimiter().reset(heartbeatKey)
 
 	var req agentHeartbeatRequest
 	if err := decodeJSONBodyLimit(w, r, &req, edgeHeartbeatBodyLimit); err != nil {
@@ -3554,7 +3596,7 @@ func (a *App) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 		a.pm.edges.queueISPAlertsLocked(nodeID, alerts)
 	}
 	ispProbeInterval := a.pm.edges.ispProbe.IntervalSec
-	if !node.monitorISPOnly && anyISPTrippedInMap(node.ispHealth) {
+	if !node.monitorISPOnly && anyISPTrippedInMap(node.ispHealth, now) {
 		ispProbeInterval = a.pm.edges.ispProbe.RecoveryIntervalSec
 	}
 	ispProbeEnabled := a.pm.edges.ispProbe.Enabled && nodeProbeMode != edgeProbeModeOff

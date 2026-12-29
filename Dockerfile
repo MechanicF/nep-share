@@ -20,8 +20,13 @@ COPY . .
 # Overwrite the committed UI artifacts with the freshly built ones so a
 # stale web/static/app can never silently ship in the image.
 COPY --from=frontend /app/web/static/app ./web/static/app
-ARG VERSION=v1.9.3-nep.31
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -X main.appVersion=${VERSION}" -o meridian ./cmd/yundu
+ARG VERSION=v1.9.3-nep.32-rc10
+# Fail the build if VERSION is empty/malformed or the linked binary does
+# not report it back: a silently stale appVersion breaks upgrade checks
+# and makes production forensics lie about what is running.
+RUN case "${VERSION}" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "invalid VERSION: ${VERSION}" >&2; exit 1;; esac && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -X main.appVersion=${VERSION}" -o meridian ./cmd/yundu && \
+    test "$(./meridian --version)" = "${VERSION}"
 
 # Runtime stage
 FROM alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6

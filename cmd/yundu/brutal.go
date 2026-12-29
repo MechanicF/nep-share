@@ -32,6 +32,21 @@ import (
 const defaultBrutalEnvPath = "/etc/nep-kernel/brutal.env"
 const defaultBrutalGain = 15
 
+// maxBrutalUpMbps caps the configured per-connection rate. Brutal
+// paces at the configured rate regardless of loss, so a typo'd extra
+// zero (9100 for 910) would blast far past the link and waste the
+// uplink on retransmits. 10 Gbps is above any node we run; values
+// above it are clamped with a loud log instead of silently obeyed.
+const maxBrutalUpMbps = 10000
+
+func clampBrutalUpMbps(mbps int, source string) int {
+	if mbps > maxBrutalUpMbps {
+		log.Printf("edge agent brutal: rate %d Mbps from %s exceeds cap %d Mbps; clamping (check for a typo)", mbps, source, maxBrutalUpMbps)
+		return maxBrutalUpMbps
+	}
+	return mbps
+}
+
 type brutalConfig struct {
 	upMbps int
 	gain   int
@@ -50,7 +65,7 @@ func loadBrutalConfig() *brutalConfig {
 	}
 	if v := strings.TrimSpace(os.Getenv("MERIDIAN_BRUTAL_UP_MBPS")); v != "" {
 		if mbps, err := strconv.Atoi(v); err == nil && mbps > 0 {
-			return &brutalConfig{upMbps: mbps, gain: gain, source: "env MERIDIAN_BRUTAL_UP_MBPS"}
+			return &brutalConfig{upMbps: clampBrutalUpMbps(mbps, "env MERIDIAN_BRUTAL_UP_MBPS"), gain: gain, source: "env MERIDIAN_BRUTAL_UP_MBPS"}
 		}
 		log.Printf("edge agent brutal: ignoring invalid MERIDIAN_BRUTAL_UP_MBPS=%q", v)
 		return nil
@@ -63,7 +78,7 @@ func loadBrutalConfig() *brutalConfig {
 	if err != nil || mbps <= 0 {
 		return nil
 	}
-	return &brutalConfig{upMbps: mbps, gain: gain, source: path}
+	return &brutalConfig{upMbps: clampBrutalUpMbps(mbps, path), gain: gain, source: path}
 }
 
 func readBrutalUpMbps(path string) (int, error) {
@@ -92,9 +107,16 @@ func readBrutalUpMbps(path string) (int, error) {
 // wrapping (limit/TLS peek) hides the raw socket.
 type brutalListener struct {
 	net.Listener
-	cfg       *brutalConfig
-	logOnce   sync.Once
-	appliedOK bool
+	cfg *brutalConfig
+	// applyCount/failCount drive sampled apply logging: first result,
+	// every power-of-ten milestone, and failure-state transitions are
+	// logged, so a listener that starts failing mid-life (kernel
+	// module unloaded, sysctl change) is visible without per-connection
+	// log spam.
+	applyCount  int64
+	failCount   int64
+	lastApplyOK int32 // -1 unknown, 0 failing, 1 ok; guarded by logMu
+	logMu       sync.Mutex
 }
 
 func wrapBrutalListener(listener net.Listener) net.Listener {
@@ -103,7 +125,7 @@ func wrapBrutalListener(listener net.Listener) net.Listener {
 		return listener
 	}
 	log.Printf("edge agent brutal: enabled, per-connection rate %d Mbps gain %d (source %s); failures fall back to BBR", cfg.upMbps, cfg.gain, cfg.source)
-	return &brutalListener{Listener: listener, cfg: cfg}
+	return &brutalListener{Listener: listener, cfg: cfg, lastApplyOK: -1}
 }
 
 func (l *brutalListener) Accept() (net.Conn, error) {
@@ -112,15 +134,30 @@ func (l *brutalListener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	applyErr := applyBrutalToConn(conn, l.cfg)
-	l.logOnce.Do(func() {
-		if applyErr != nil {
-			log.Printf("edge agent brutal: first apply failed (%v); connections stay on default congestion control", applyErr)
-		} else {
-			l.appliedOK = true
-			log.Printf("edge agent brutal: applied to client connection (rate %d Mbps)", l.cfg.upMbps)
-		}
-	})
+	l.logApplyResult(applyErr)
 	return conn, nil
+}
+
+func (l *brutalListener) logApplyResult(applyErr error) {
+	l.logMu.Lock()
+	defer l.logMu.Unlock()
+	l.applyCount++
+	ok := int32(1)
+	if applyErr != nil {
+		ok = 0
+		l.failCount++
+	}
+	transition := l.lastApplyOK != -1 && l.lastApplyOK != ok
+	milestone := l.applyCount == 1 || l.applyCount == 10 || l.applyCount == 100 || l.applyCount == 1000 || l.applyCount%10000 == 0
+	l.lastApplyOK = ok
+	if !transition && !milestone {
+		return
+	}
+	if applyErr != nil {
+		log.Printf("edge agent brutal: apply failed (%v) after %d connections (%d failures); connections stay on default congestion control", applyErr, l.applyCount, l.failCount)
+	} else {
+		log.Printf("edge agent brutal: applied to client connection (rate %d Mbps, %d connections, %d failures)", l.cfg.upMbps, l.applyCount, l.failCount)
+	}
 }
 
 // newOutboundDialer returns a dialer for agent-originated connections

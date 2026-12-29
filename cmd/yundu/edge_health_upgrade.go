@@ -1,21 +1,14 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -23,15 +16,9 @@ import (
 )
 
 const (
-	// Fork releases only: never fetch an upstream agent binary. Remote
-	// self-upgrade is disabled regardless (see maybeTriggerUpgrade).
-	edgeAgentReleaseBaseURL = "https://github.com/MechanicF/nep-share/releases/download"
-	edgeAgentMaxBinaryBytes = 128 << 20
-	edgeProbeInterval       = 60 * time.Second
-	edgeAlertCheckInterval  = 15 * time.Second
+	edgeProbeInterval      = 60 * time.Second
+	edgeAlertCheckInterval = 15 * time.Second
 )
-
-var edgeReleaseVersionPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$`)
 
 type edgeSiteLatency struct {
 	SiteName  string `json:"site_name"`
@@ -41,10 +28,6 @@ type edgeSiteLatency struct {
 type agentProbeTarget struct {
 	SiteID int64  `json:"site_id"`
 	URL    string `json:"url"`
-}
-
-func validEdgeReleaseVersion(version string) bool {
-	return edgeReleaseVersionPattern.MatchString(strings.TrimSpace(version))
 }
 
 func newEdgeUpgradeRequestID() string {
@@ -178,55 +161,9 @@ func probeURLTCPMs(ctx context.Context, dialer *net.Dialer, rawURL string) int {
 }
 
 // ---------------------------------------------------------------------------
-// Agent remote self-upgrade (SHA-256 verified atomic binary swap)
-
-func edgeAgentAssetName() (string, error) {
-	goos := runtime.GOOS
-	arch := runtime.GOARCH
-	switch goos {
-	case "linux", "darwin", "windows":
-	default:
-		return "", fmt.Errorf("unsupported OS: %s", goos)
-	}
-	switch arch {
-	case "amd64", "arm64":
-	default:
-		return "", fmt.Errorf("unsupported arch: %s", arch)
-	}
-	name := fmt.Sprintf("meridian-%s-%s", goos, arch)
-	if goos == "windows" {
-		name += ".exe"
-	}
-	return name, nil
-}
-
-func parseSHA256SumsForAsset(r io.Reader, asset string) (string, error) {
-	scanner := bufio.NewScanner(io.LimitReader(r, 1<<20))
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 2 {
-			continue
-		}
-		name := strings.TrimPrefix(fields[1], "*")
-		if name == asset {
-			sum := strings.ToLower(strings.TrimSpace(fields[0]))
-			if len(sum) == 64 {
-				return sum, nil
-			}
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return "", err
-	}
-	return "", fmt.Errorf("SHA256SUMS missing entry for %s", asset)
-}
-
-func (a *edgeAgent) setUpgradeState(requestID, status string) {
-	a.upgradeMu.Lock()
-	a.upgradeReqID = requestID
-	a.upgradeStatus = status
-	a.upgradeMu.Unlock()
-}
+// Agent remote self-upgrade: disabled in this fork. The download/swap
+// implementation was removed in rc10; maybeTriggerUpgrade only logs
+// and ignores any instruction a stale/compromised master might send.
 
 func (a *edgeAgent) getUpgradeState() (string, string) {
 	a.upgradeMu.RLock()
@@ -241,110 +178,6 @@ func (a *edgeAgent) maybeTriggerUpgrade(ctx context.Context, version, requestID 
 	if strings.TrimSpace(version) != "" {
 		log.Printf("edge agent ignoring remote upgrade instruction to %s (disabled in this fork; upgrade manually)", strings.TrimSpace(version))
 	}
-}
-func (a *edgeAgent) performSelfUpgrade(ctx context.Context, targetVersion string) error {
-	if !validEdgeReleaseVersion(targetVersion) {
-		return fmt.Errorf("invalid target version %q", targetVersion)
-	}
-	asset, err := edgeAgentAssetName()
-	if err != nil {
-		return err
-	}
-	exePath := strings.TrimSpace(a.cfg.ExecutablePath)
-	if exePath == "" {
-		exePath, err = os.Executable()
-		if err != nil {
-			return fmt.Errorf("locate executable: %w", err)
-		}
-		if resolved, evalErr := filepath.EvalSymlinks(exePath); evalErr == nil {
-			exePath = resolved
-		}
-	}
-	baseURL := strings.TrimRight(strings.TrimSpace(a.cfg.ReleaseBaseURL), "/")
-	if baseURL == "" {
-		baseURL = edgeAgentReleaseBaseURL
-	}
-	client := a.cfg.ReleaseClient
-	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Minute}
-	}
-
-	checksumURL := fmt.Sprintf("%s/%s/SHA256SUMS", baseURL, targetVersion)
-	// #nosec G704 -- URL is constructed from a fixed GitHub Release base plus strict semver tag.
-	sumReq, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
-	if err != nil {
-		return err
-	}
-	sumReq.Header.Set("User-Agent", "Yundu-Agent/"+appVersion)
-	// #nosec G704 -- fixed GitHub Release checksum URL.
-	sumResp, err := client.Do(sumReq)
-	if err != nil {
-		return fmt.Errorf("fetch SHA256SUMS: %w", err)
-	}
-	defer sumResp.Body.Close()
-	if sumResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("SHA256SUMS HTTP %d", sumResp.StatusCode)
-	}
-	expectedSum, err := parseSHA256SumsForAsset(sumResp.Body, asset)
-	if err != nil {
-		return err
-	}
-
-	binURL := fmt.Sprintf("%s/%s/%s", baseURL, targetVersion, asset)
-	// #nosec G704 -- fixed GitHub Release binary URL.
-	binReq, err := http.NewRequestWithContext(ctx, http.MethodGet, binURL, nil)
-	if err != nil {
-		return err
-	}
-	binReq.Header.Set("User-Agent", "Yundu-Agent/"+appVersion)
-	// #nosec G704 -- fixed GitHub Release binary URL.
-	binResp, err := client.Do(binReq)
-	if err != nil {
-		return fmt.Errorf("download binary: %w", err)
-	}
-	defer binResp.Body.Close()
-	if binResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("binary download HTTP %d", binResp.StatusCode)
-	}
-
-	dir := filepath.Dir(exePath)
-	tmpFile, err := os.CreateTemp(dir, ".meridian-upgrade-*")
-	if err != nil {
-		return fmt.Errorf("目录无写入权限（请重跑一次 install.sh agent 更新服务权限）: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		_ = tmpFile.Close()
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmpFile, hasher), io.LimitReader(binResp.Body, edgeAgentMaxBinaryBytes+1))
-	if err != nil {
-		return fmt.Errorf("write binary: %w", err)
-	}
-	if written == 0 || written > edgeAgentMaxBinaryBytes {
-		return errors.New("downloaded binary size out of bounds")
-	}
-	actualSum := hex.EncodeToString(hasher.Sum(nil))
-	if actualSum != expectedSum {
-		return fmt.Errorf("SHA-256 校验不匹配")
-	}
-	if err := tmpFile.Chmod(0o755); err != nil {
-		return fmt.Errorf("chmod binary: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	// #nosec G703 -- exePath is resolved from os.Executable() (not user request input).
-	if err := os.Rename(tmpPath, exePath); err != nil {
-		return fmt.Errorf("替换可执行文件失败（请重跑一次 install.sh agent 更新服务权限）: %w", err)
-	}
-	cleanup = false
-	return nil
 }
 
 // ---------------------------------------------------------------------------

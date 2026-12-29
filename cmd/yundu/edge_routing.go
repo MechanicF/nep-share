@@ -83,7 +83,7 @@ func resolveEdgeFullDecision(pm *ProxyManager, site Site, clientIP string, sessi
 		if pm == nil || pm.edges == nil {
 			return edgeRouteDecision{}, 0, errEdgeFullNodeUnavailable
 		}
-		decision, ok := pm.edges.nodeDecisionByID(site.EdgePinnedNodeID)
+		decision, ok := pm.edges.nodeDecisionForGroupByID(site.EdgePinnedNodeID, pm.edges.lookupISPGroup(clientIP))
 		if !ok {
 			return edgeRouteDecision{}, 0, errEdgeFullNodeUnavailable
 		}
@@ -93,7 +93,7 @@ func resolveEdgeFullDecision(pm *ProxyManager, site Site, clientIP string, sessi
 		if pm == nil || pm.edges == nil {
 			return edgeRouteDecision{}, 0, errEdgeFullNodeUnavailable
 		}
-		decision, ok := pm.edges.nodeDecisionByID(sessionEgressNodeID)
+		decision, ok := pm.edges.nodeDecisionForGroupByID(sessionEgressNodeID, pm.edges.lookupISPGroup(clientIP))
 		if !ok {
 			return edgeRouteDecision{}, 0, errEdgeFullNodeUnavailable
 		}

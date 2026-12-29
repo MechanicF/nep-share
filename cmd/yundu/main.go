@@ -35,7 +35,9 @@ const (
 var startTime = time.Now()
 
 // appVersion is overridable at build time via -ldflags "-X main.appVersion=vX.Y.Z".
-var appVersion = "v1.9.3-nep.31"
+// Keep the source default at the current release: a build that forgets
+// ldflags must still report a truthful version, never a stale one.
+var appVersion = "v1.9.3-nep.32-rc10"
 
 func main() {
 	if handled, err := runCommandLine(os.Args[1:], os.Stdin, os.Stdout); handled {

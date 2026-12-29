@@ -392,6 +392,22 @@ type shareUserRuntime struct {
 	loadError     error
 	loadedOnce    bool // guarded by mu
 	accountRR     atomic.Uint64
+
+	// loginLimiter throttles share-login credential failures by both
+	// client IP and account (site+username): IP-only limiting is
+	// bypassed by distributed guessing against one account, and
+	// account-only limiting would let one IP spray many accounts.
+	loginLimiter     *loginRateLimiter
+	loginLimiterOnce sync.Once
+}
+
+func (rt *shareUserRuntime) shareLoginLimiter() *loginRateLimiter {
+	rt.loginLimiterOnce.Do(func() {
+		if rt.loginLimiter == nil {
+			rt.loginLimiter = newLoginRateLimiter()
+		}
+	})
+	return rt.loginLimiter
 }
 
 func newShareUserRuntime(db *DB, pm *ProxyManager) *shareUserRuntime {
@@ -1698,6 +1714,14 @@ func (rt *shareUserRuntime) activeWatchingCountsByNode(now time.Time, excludeTok
 	return counts
 }
 
+// sessionEgressNodeID returns the session's bound egress node for
+// edge_full sites (0 = master/unbound, -1 = explicitly master). This
+// is a routing pin written at login/handoff time, not an observation
+// field: direct-mode stream offload decisions are per-request and
+// must not be backfilled here, or a later edge_full request/logout
+// would be pinned to whatever node happened to serve one stream.
+// Observed playback node attribution lives in request_logs.node_id
+// and the in-memory activity mark (markEdgePlayback).
 func (rt *shareUserRuntime) sessionEgressNodeID(tokenHash string) (int64, bool) {
 	if rt == nil || tokenHash == "" {
 		return 0, false
@@ -1743,6 +1767,8 @@ type shareLoginPending struct {
 	parsed               *shareLoginBody
 	candidates           []shareUpstreamCandidate
 	candidateIdx         int
+	limiterIPKey         string
+	limiterAcctKey       string
 }
 
 func (p *shareLoginPending) currentAccountID() int64 {
@@ -1945,6 +1971,22 @@ func (rt *shareUserRuntime) interceptLogin(w http.ResponseWriter, r *http.Reques
 	if !ok || strings.TrimSpace(parsed.username) == "" {
 		return restore(), nil, nil, false
 	}
+	limiterIPKey := "share-login-ip:" + clientIP
+	limiterAcctKey := "share-login-acct:" + strconv.FormatInt(site.ID, 10) + ":" + asciiLowerShareName(strings.TrimSpace(parsed.username))
+	{
+		now := time.Now()
+		limiter := rt.shareLoginLimiter()
+		if allowed, retryAfter := limiter.allow(limiterIPKey, now); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(retryAfter.Seconds()))))
+			writeShareJSONError(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
+			return r, nil, nil, true
+		}
+		if allowed, retryAfter := limiter.allow(limiterAcctKey, now); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(retryAfter.Seconds()))))
+			writeShareJSONError(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
+			return r, nil, nil, true
+		}
+	}
 	routeUserID, isPersonalRoute := shareRouteUserFromContext(r.Context())
 	var state *shareUserState
 	if isPersonalRoute {
@@ -2001,6 +2043,8 @@ func (rt *shareUserRuntime) interceptLogin(w http.ResponseWriter, r *http.Reques
 		clientHeaders:   extractShareHandoffClientHeaders(r),
 		virtualServerID: virtualServerID,
 		parsed:          parsed,
+		limiterIPKey:    limiterIPKey,
+		limiterAcctKey:  limiterAcctKey,
 		// candidates intentionally empty: no credential swap, no
 		// failover. The request body is passed through untouched.
 	}
@@ -2435,6 +2479,20 @@ func decodeShareLoginJSONBody(raw []byte, contentEncoding string) ([]byte, error
 }
 
 func (c *shareLoginCapture) finish(pending *shareLoginPending) {
+	// Credential failures (upstream 401/403) feed the IP+account login
+	// limiter, including the passthrough path where the body already
+	// streamed to the client. Upstream 429/5xx are not credential
+	// failures and are not counted.
+	if pending != nil && (c.status == http.StatusUnauthorized || c.status == http.StatusForbidden) {
+		now := time.Now()
+		limiter := pending.rt.shareLoginLimiter()
+		if pending.limiterIPKey != "" {
+			limiter.recordFailure(pending.limiterIPKey, now)
+		}
+		if pending.limiterAcctKey != "" {
+			limiter.recordFailure(pending.limiterAcctKey, now)
+		}
+	}
 	if c.passthrough {
 		return
 	}
@@ -2481,6 +2539,15 @@ func (c *shareLoginCapture) finish(pending *shareLoginPending) {
 			return
 		}
 		token := strings.TrimSpace(payload.AccessToken)
+		// Valid upstream login: clear both limiter keys so a user who
+		// mistyped a few times is not punished after succeeding.
+		limiter := pending.rt.shareLoginLimiter()
+		if pending.limiterIPKey != "" {
+			limiter.reset(pending.limiterIPKey)
+		}
+		if pending.limiterAcctKey != "" {
+			limiter.reset(pending.limiterAcctKey)
+		}
 		finishInflight := pending.rt.beginInflightLoginToken(token)
 		err := pending.rt.registerSession(pending, token, strings.TrimSpace(payload.User.ID))
 		finishInflight()

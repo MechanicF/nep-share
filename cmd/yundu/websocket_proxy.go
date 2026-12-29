@@ -49,8 +49,10 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request, target, primaryTarg
 	}
 	defer inst.untrackHijackedConn(clientConn)
 
-	// Connect to upstream (or to the pinned edge node's controlled egress in edge_full mode)
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	// Connect to upstream (or to the pinned edge node's controlled egress in edge_full mode).
+	// Pin BBR like every other outbound dial: Brutal is for accepted
+	// client connections on edge nodes only, never for upstream legs.
+	dialer := newOutboundDialer(10*time.Second, 0)
 	var upstreamConn net.Conn
 	upstreamURL := *r.URL
 	applyUpstreamURL(&upstreamURL, target)

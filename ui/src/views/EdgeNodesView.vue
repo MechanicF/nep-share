@@ -1166,7 +1166,7 @@ async function resetNodeCircuit(node: EdgeNode) {
         <p class="faint">在目标 Linux 服务器（普通 VPS 或 NAT 小鸡均可）以 root 或 sudo 权限执行以下命令：</p>
         <pre class="cmd"><code>{{ installNode.install_command }}</code></pre>
         <ul class="tips">
-          <li><strong>注意：安装命令装的是上游原版 agent</strong>，装完请手动换成 fork 版 agent 再上线使用，否则会缺失 fork 的修复。</li>
+          <li><strong>注意：安装命令指向 fork 仓（MechanicF/nep-share）</strong>，节点 token 不再经过上游脚本。fork 未发布 Release 时脚本会因找不到发布包失败，此时请手动部署 fork 版 agent 二进制，不要改用上游安装命令。</li>
           <li>从机仅运行轻量 <code>meridian agent</code> 进程（约 15–25 MB 内存，无数据库/无面板），启动后约 5 秒自动上线。</li>
           <li>请确保放行 TCP <strong>{{ installNode.public_port }}</strong> 端口（NAT 机器请确认端口映射指向本机 {{ installNode.listen_port || installNode.public_port }} 端口）。</li>
           <li v-if="installNode.public_host && installNode.tls_mode === 'auto'">

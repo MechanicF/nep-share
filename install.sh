@@ -5,7 +5,7 @@ set -euo pipefail
 # Install, update, TLS configuration, password reset and uninstall.
 # Backups and rollback remain internal safety mechanisms.
 
-REPO="${MERIDIAN_REPO:-SonthyR/EMBY}"
+REPO="${MERIDIAN_REPO:-MechanicF/nep-share}"
 INSTALL_DIR="${MERIDIAN_INSTALL_DIR:-/usr/local/bin}"
 DATA_DIR="${MERIDIAN_DATA_DIR:-/opt/meridian}"
 BACKUP_DIR="${MERIDIAN_BACKUP_DIR:-/opt/meridian-backups}"
