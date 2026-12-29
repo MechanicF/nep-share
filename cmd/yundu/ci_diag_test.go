@@ -35,7 +35,16 @@ func TestMain(m *testing.M) {
 		}
 		fails := regexp.MustCompile(`(?m)^\s*--- FAIL: (\S+)`).FindAllStringSubmatch(out, -1)
 		for _, f := range fails {
-			fmt.Printf("::error title=go test failure::%s\n", esc(f[1]))
+			detail := ""
+			for _, line := range strings.Split(out, "\n") {
+				if strings.Contains(line, "_test.go:") {
+					detail += strings.TrimSpace(line) + " | "
+				}
+			}
+			if len(detail) > 2000 {
+				detail = detail[len(detail)-2000:]
+			}
+			fmt.Printf("::error title=go test failure::%s\n", esc(f[1]+" "+detail))
 		}
 		if idx := strings.Index(out, "WARNING: DATA RACE"); idx >= 0 {
 			end := idx + 3000

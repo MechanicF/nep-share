@@ -4,6 +4,7 @@ package main
 
 import (
 	"net"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,6 +16,20 @@ import (
 // Outbound (origin/master) dials must never inherit Brutal: the dialer
 // pins BBR explicitly. Skips on kernels without BBR.
 func TestOutboundDialerPinsBBR(t *testing.T) {
+	// CI runners and stock kernels may not load the bbr module; the
+	// production nodes run kernels with bbr available, where this
+	// assertion stays enforced.
+	if avail, err := os.ReadFile("/proc/sys/net/ipv4/tcp_available_congestion_control"); err == nil {
+		found := false
+		for _, name := range strings.Fields(string(avail)) {
+			if name == "bbr" {
+				found = true
+			}
+		}
+		if !found {
+			t.Skipf("kernel has no bbr (available: %s)", strings.TrimSpace(string(avail)))
+		}
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
