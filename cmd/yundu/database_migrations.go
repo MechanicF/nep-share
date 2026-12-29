@@ -205,6 +205,8 @@ func (d *DB) migrateOnce() error {
 		node_id INTEGER NOT NULL DEFAULT 0,
 		bytes_out INTEGER NOT NULL DEFAULT 0,
 		duration_ms INTEGER NOT NULL DEFAULT 0,
+		diagnostic TEXT NOT NULL DEFAULT '',
+		fingerprint TEXT NOT NULL DEFAULT '',
 		site_name TEXT NOT NULL,
 		resource_category TEXT NOT NULL,
 		status_code INTEGER NOT NULL,
@@ -491,6 +493,8 @@ func (d *DB) migrateOnce() error {
 		{"node_id", "ALTER TABLE request_logs ADD COLUMN node_id INTEGER NOT NULL DEFAULT 0"},
 		{"bytes_out", "ALTER TABLE request_logs ADD COLUMN bytes_out INTEGER NOT NULL DEFAULT 0"},
 		{"duration_ms", "ALTER TABLE request_logs ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0"},
+		{"diagnostic", "ALTER TABLE request_logs ADD COLUMN diagnostic TEXT NOT NULL DEFAULT ''"},
+		{"fingerprint", "ALTER TABLE request_logs ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''"},
 	} {
 		var exists int
 		if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('request_logs') WHERE name=?", migration.column).Scan(&exists); err != nil {

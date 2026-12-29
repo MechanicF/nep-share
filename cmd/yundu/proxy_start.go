@@ -442,6 +442,7 @@ func (pm *ProxyManager) StartSite(site Site) error {
 				requestLogEntry.BackendAddress = tracker.Get()
 			}
 			requestLogEntry.ShareUserID, requestLogEntry.NodeID = auditTracker.Get()
+			requestLogEntry.Diagnostic, requestLogEntry.Fingerprint = auditTracker.GetDiagnostic()
 			requestLogEntry.BytesOut = requestLogWriter.BytesOut()
 			requestLogEntry.DurationMS = time.Since(requestStartedAt).Milliseconds()
 			pm.database.EnqueueRequestLog(requestLogEntry)

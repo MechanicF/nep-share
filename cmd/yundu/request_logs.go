@@ -61,6 +61,12 @@ type requestLogEvent struct {
 	BytesOut int64
 	// DurationMS is master handler wall time; 0 = pre-rc8 row/unknown.
 	DurationMS int64
+	// Diagnostic/Fingerprint persist the PlaybackInfo rewrite
+	// rejection reason (diagnostic code + error fingerprint) so it
+	// survives container rebuilds; empty for non-rejected requests.
+	// Codes only, never raw URLs/tokens/hosts.
+	Diagnostic        string
+	Fingerprint       string
 	SiteName          string
 	ResourceCategory  string
 	StatusCode        int
@@ -81,6 +87,8 @@ type RequestLog struct {
 	NodeID            int64  `json:"node_id"`
 	BytesOut          int64  `json:"bytes_out"`
 	DurationMS        int64  `json:"duration_ms"`
+	Diagnostic        string `json:"diagnostic,omitempty"`
+	Fingerprint       string `json:"fingerprint,omitempty"`
 	SiteName          string `json:"site_name"`
 	ResourceCategory  string `json:"resource_category"`
 	StatusCode        int    `json:"status_code"`
@@ -174,7 +182,7 @@ func (d *DB) EnqueueRequestLog(event requestLogEvent) {
 	if event.SiteID <= 0 || event.ShareUserID < 0 || event.NodeID < 0 || event.BytesOut < 0 || event.DurationMS < 0 || event.ResourceCategory != "" && !validRequestLogCategory(event.ResourceCategory) ||
 		event.StatusCode != 0 && (event.StatusCode < 100 || event.StatusCode > 599) ||
 		len(event.SiteName) > requestLogMaxSiteNameBytes || len(event.ClientIP) > requestLogMaxClientIPBytes ||
-		len(event.UserAgent) > requestLogMaxUserAgentBytes || len(event.UpstreamUserAgent) > requestLogMaxUserAgentBytes || len(event.BackendAddress) > maxDynamicTargetURLBytes || event.Method == "" || len(event.Method) > 16 || event.Path == "" || len(event.Path) > requestLogMaxPathBytes {
+		len(event.UserAgent) > requestLogMaxUserAgentBytes || len(event.UpstreamUserAgent) > requestLogMaxUserAgentBytes || len(event.BackendAddress) > maxDynamicTargetURLBytes || event.Method == "" || len(event.Method) > 16 || event.Path == "" || len(event.Path) > requestLogMaxPathBytes || len(event.Diagnostic) > 64 || len(event.Fingerprint) > 16 {
 		d.droppedRequestLogs.Add(1)
 		return
 	}
@@ -281,12 +289,12 @@ func (d *DB) ListRequestLogs(filter RequestLogFilter) ([]RequestLog, error) {
 		conditions = append(conditions, "status_code BETWEEN 500 AND 599")
 	}
 	if filter.Query != "" {
-		conditions = append(conditions, `(instr(lower(request_logs.site_name), lower(?))>0 OR instr(lower(COALESCE(sites.name, '')), lower(?))>0 OR instr(lower(request_logs.client_ip), lower(?))>0 OR instr(lower(request_logs.user_agent), lower(?))>0 OR instr(lower(request_logs.upstream_user_agent), lower(?))>0 OR instr(lower(request_logs.backend_address), lower(?))>0 OR instr(lower(request_logs.path), lower(?))>0 OR CAST(request_logs.status_code AS TEXT)=? OR CAST(request_logs.share_user_id AS TEXT)=? OR CAST(request_logs.node_id AS TEXT)=?)`)
-		for range 10 {
+		conditions = append(conditions, `(instr(lower(request_logs.site_name), lower(?))>0 OR instr(lower(COALESCE(sites.name, '')), lower(?))>0 OR instr(lower(request_logs.client_ip), lower(?))>0 OR instr(lower(request_logs.user_agent), lower(?))>0 OR instr(lower(request_logs.upstream_user_agent), lower(?))>0 OR instr(lower(request_logs.backend_address), lower(?))>0 OR instr(lower(request_logs.path), lower(?))>0 OR CAST(request_logs.status_code AS TEXT)=? OR CAST(request_logs.share_user_id AS TEXT)=? OR CAST(request_logs.node_id AS TEXT)=? OR instr(lower(request_logs.diagnostic), lower(?))>0 OR instr(lower(request_logs.fingerprint), lower(?))>0)`)
+		for range 12 {
 			args = append(args, filter.Query)
 		}
 	}
-	query := `SELECT request_logs.id, request_logs.site_id, request_logs.share_user_id, request_logs.node_id, request_logs.bytes_out, request_logs.duration_ms, request_logs.site_name, request_logs.resource_category, request_logs.status_code, request_logs.client_ip, request_logs.user_agent, request_logs.upstream_user_agent, request_logs.backend_address, request_logs.method, request_logs.path, request_logs.timeline_at_ms, request_logs.inbound_colo, request_logs.outbound_colo FROM request_logs LEFT JOIN sites ON sites.id=request_logs.site_id`
+	query := `SELECT request_logs.id, request_logs.site_id, request_logs.share_user_id, request_logs.node_id, request_logs.bytes_out, request_logs.duration_ms, request_logs.diagnostic, request_logs.fingerprint, request_logs.site_name, request_logs.resource_category, request_logs.status_code, request_logs.client_ip, request_logs.user_agent, request_logs.upstream_user_agent, request_logs.backend_address, request_logs.method, request_logs.path, request_logs.timeline_at_ms, request_logs.inbound_colo, request_logs.outbound_colo FROM request_logs LEFT JOIN sites ON sites.id=request_logs.site_id`
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ") // #nosec G202 -- conditions are fixed SQL fragments selected from validated filters; values remain parameters.
 	}
@@ -300,7 +308,7 @@ func (d *DB) ListRequestLogs(filter RequestLogFilter) ([]RequestLog, error) {
 	logs := make([]RequestLog, 0)
 	for rows.Next() {
 		var entry RequestLog
-		if err := rows.Scan(&entry.ID, &entry.SiteID, &entry.ShareUserID, &entry.NodeID, &entry.BytesOut, &entry.DurationMS, &entry.SiteName, &entry.ResourceCategory, &entry.StatusCode, &entry.ClientIP, &entry.UserAgent, &entry.UpstreamUserAgent, &entry.BackendAddress, &entry.Method, &entry.Path, &entry.RecordedAtMS, &entry.InboundColo, &entry.OutboundColo); err != nil {
+		if err := rows.Scan(&entry.ID, &entry.SiteID, &entry.ShareUserID, &entry.NodeID, &entry.BytesOut, &entry.DurationMS, &entry.Diagnostic, &entry.Fingerprint, &entry.SiteName, &entry.ResourceCategory, &entry.StatusCode, &entry.ClientIP, &entry.UserAgent, &entry.UpstreamUserAgent, &entry.BackendAddress, &entry.Method, &entry.Path, &entry.RecordedAtMS, &entry.InboundColo, &entry.OutboundColo); err != nil {
 			return nil, err
 		}
 		if entry.ResourceCategory == requestLogCategoryPlayback && isRequestLogPlaybackActivityPath(entry.Path) {
@@ -340,8 +348,8 @@ func (d *DB) writeRequestLogBatch(batch []queuedRequestLog) (int, error) {
 	defer tx.Rollback()
 	statement, err := tx.Prepare(`
 		INSERT INTO request_logs
-			(site_id, share_user_id, node_id, bytes_out, duration_ms, site_name, resource_category, status_code, client_ip, user_agent, upstream_user_agent, backend_address, inbound_colo, outbound_colo, method, path, recorded_at_ms, timeline_at_ms)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			(site_id, share_user_id, node_id, bytes_out, duration_ms, diagnostic, fingerprint, site_name, resource_category, status_code, client_ip, user_agent, upstream_user_agent, backend_address, inbound_colo, outbound_colo, method, path, recorded_at_ms, timeline_at_ms)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 		WHERE EXISTS (SELECT 1 FROM sites WHERE id=?)`)
 	if err != nil {
 		return 0, err
@@ -356,6 +364,8 @@ func (d *DB) writeRequestLogBatch(batch []queuedRequestLog) (int, error) {
 			event.NodeID,
 			event.BytesOut,
 			event.DurationMS,
+			event.Diagnostic,
+			event.Fingerprint,
 			event.SiteName,
 			event.ResourceCategory,
 			event.StatusCode,
@@ -569,6 +579,8 @@ type requestLogAuditTracker struct {
 	mu          sync.RWMutex
 	shareUserID int64
 	nodeID      int64
+	diagnostic  string
+	fingerprint string
 }
 
 func (t *requestLogAuditTracker) SetShareUserID(id int64) {
@@ -587,6 +599,28 @@ func (t *requestLogAuditTracker) SetNodeID(id int64) {
 	t.mu.Lock()
 	t.nodeID = id
 	t.mu.Unlock()
+}
+
+// SetDiagnostic records a PlaybackInfo rewrite rejection reason for
+// the deferred request-log write. Empty values never erase a prior
+// diagnostic.
+func (t *requestLogAuditTracker) SetDiagnostic(diagnostic, fingerprint string) {
+	if t == nil || diagnostic == "" {
+		return
+	}
+	t.mu.Lock()
+	t.diagnostic = diagnostic
+	t.fingerprint = fingerprint
+	t.mu.Unlock()
+}
+
+func (t *requestLogAuditTracker) GetDiagnostic() (string, string) {
+	if t == nil {
+		return "", ""
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.diagnostic, t.fingerprint
 }
 
 func (t *requestLogAuditTracker) Get() (int64, int64) {

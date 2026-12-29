@@ -891,7 +891,17 @@ func rewriteDynamicStructuredResponseAccepted(resp *http.Response, issuer *dynam
 			return recordFailure(dynamicObservationReasonCapacityLimit)
 		}
 		if source == dynamicDiscoverySourcePlaybackInfo {
-			log.Printf("[%s] PlaybackInfo rewrite rejected: diagnostic=%s fingerprint=%s profile=%s", issuer.site.Name, playbackInfoRewriteDiagnosticCode(err), playbackInfoRewriteDiagnosticFingerprint(err), issuer.policy.profile)
+			diagnostic := playbackInfoRewriteDiagnosticCode(err)
+			fingerprint := playbackInfoRewriteDiagnosticFingerprint(err)
+			log.Printf("[%s] PlaybackInfo rewrite rejected: diagnostic=%s fingerprint=%s profile=%s", issuer.site.Name, diagnostic, fingerprint, issuer.policy.profile)
+			// Persist the rejection reason on the request_logs row so
+			// field-level diagnosis survives container rebuilds
+			// (container logs rotate away with the container).
+			if resp.Request != nil {
+				if tracker := requestLogAuditTrackerFromContext(resp.Request.Context()); tracker != nil {
+					tracker.SetDiagnostic(diagnostic, fingerprint)
+				}
+			}
 		}
 		return recordFailure(dynamicStructuredRewriteDeniedReason(source))
 	}
