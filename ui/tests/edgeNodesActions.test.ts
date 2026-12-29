@@ -133,7 +133,7 @@ beforeEach(() => {
 })
 
 describe('EdgeNodesView 节点总览、批量升级与卸载命令复制', () => {
-  it('顶部全部升级按钮仅统计并升级在线且支持远程更新的旧版从机，不计入主机', async () => {
+  it('远程升级已禁用：不显示全部升级按钮（fork 防上游覆盖，节点手动升级）', async () => {
     const nodes = [
       makeNode({ id: 1, name: '香港 CN2', agent_version: 'v1.4.5', online: true, upgrade_available: true }),
       makeNode({ id: 2, name: '日本移动', agent_version: 'v1.4.6', online: true, upgrade_available: true }),
@@ -153,16 +153,8 @@ describe('EdgeNodesView 节点总览、批量升级与卸载命令复制', () =>
     expect(cards[0].text()).not.toContain('安装命令')
 
     const batchBtn = wrapper.findAll('button').find(b => b.text().includes('全部升级'))
-    expect(batchBtn).toBeTruthy()
-    expect(batchBtn!.text()).toContain('全部升级（2）')
-
-    await batchBtn!.trigger('click')
-    await flushPromises()
-
-    expect(confirmMock).toHaveBeenCalledTimes(1)
-    expect(edgeApi.upgrade).toHaveBeenCalledTimes(2)
-    expect(edgeApi.upgrade).toHaveBeenCalledWith(1, 'v1.5.0')
-    expect(edgeApi.upgrade).toHaveBeenCalledWith(2, 'v1.5.0')
+    expect(batchBtn).toBeUndefined()
+    expect(edgeApi.upgrade).not.toHaveBeenCalled()
   })
 
   it('主机卡片支持刷新延迟、编辑配置与清零本期流量', async () => {
