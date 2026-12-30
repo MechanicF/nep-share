@@ -985,7 +985,7 @@ if (
             systemctl "${@:2}"
             return $?
         fi
-        "${ROOT_PREFIX[@]}" "$@"
+        run_test_root_command "$@"
     }
     is_systemd() { return 0; }
     service_is_active() { return 0; }
@@ -1329,7 +1329,7 @@ if (
             systemctl "${@:2}"
             return $?
         fi
-        "${ROOT_PREFIX[@]}" "$@"
+        run_test_root_command "$@"
     }
     is_systemd() { return 0; }
     service_is_active() { return 0; }
