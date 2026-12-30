@@ -52,6 +52,7 @@ UPDATE_SERVICE_MAY_BE_RUNNING=0
 UPDATE_SERVICE_SNAPSHOT=""
 UPDATE_SERVICE_CHANGED=0
 UPDATE_LOCK_HELD=0
+UPDATE_LOCK_FD=""
 UPDATE_LOCK_DIR_FALLBACK=""
 PASSWORD_TMP_DIR=""
 PASSWORD_SNAPSHOT_DIR=""
@@ -1512,9 +1513,10 @@ acquire_update_lock() {
         if ! as_root touch -- "$lock_file" || ! as_root chmod 0644 "$lock_file"; then
             fail "无法准备更新实例锁文件: $lock_file"
         fi
-        exec 9<"$lock_file" || fail "无法打开更新实例锁文件: $lock_file"
-        if ! flock -n 9; then
-            exec 9<&-
+        exec {UPDATE_LOCK_FD}<"$lock_file" || fail "无法打开更新实例锁文件: $lock_file"
+        if ! flock -n "$UPDATE_LOCK_FD"; then
+            exec {UPDATE_LOCK_FD}<&-
+            UPDATE_LOCK_FD=""
             fail "当前实例已有更新正在进行中（锁文件: ${lock_file}），请等待完成后再试"
         fi
     else
@@ -1533,8 +1535,9 @@ release_update_lock() {
     if [ -n "$UPDATE_LOCK_DIR_FALLBACK" ]; then
         as_root rmdir -- "$UPDATE_LOCK_DIR_FALLBACK" || warn "无法释放更新实例锁: $UPDATE_LOCK_DIR_FALLBACK"
     else
-        flock -u 9 || warn "无法手动解锁，将关闭更新锁描述符"
-        exec 9<&-
+        flock -u "$UPDATE_LOCK_FD" || warn "无法手动解锁，将关闭更新锁描述符"
+        [ -z "$UPDATE_LOCK_FD" ] || exec {UPDATE_LOCK_FD}<&-
+        UPDATE_LOCK_FD=""
     fi
     UPDATE_LOCK_HELD=0
     UPDATE_LOCK_DIR_FALLBACK=""
@@ -3454,7 +3457,7 @@ do_agent() (
         https://*|http://*) ;;
         *) fail "--master 必须是有效的 http(s):// 主机地址" ;;
     esac
-    # shellcheck disable=SC1003 -- pattern intentionally matches a literal backslash
+    # shellcheck disable=SC1003
     case "$AGENT_MASTER" in
         *[[:space:]]*|*'"'*|*"'"*|*'#'*|*';'*|*'$'*|*'`'*|*'\'*)
             fail "--master 包含非法字符" ;;

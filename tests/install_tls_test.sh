@@ -362,11 +362,19 @@ reset_fixture
         # shellcheck disable=SC1090
         source <(cat "${REPO_ROOT}/install.sh")
         eval "$fixture_functions"
+        resolve_latest_version() { printf 'v9.9.9\n'; }
+        verify_release_signature() { return 0; }
         download() {
-            [ "$1" = https://raw.githubusercontent.com/SonthyR/EMBY/master/install.sh ] \
-                || { echo 'streamed repair requested an obsolete installer' >&2; return 1; }
-            cp "${REPO_ROOT}/install.sh" "$2"
-            printf 'downloaded\n' > "${TEST_ROOT}/streamed-installer-downloaded"
+            case "$1" in
+                https://github.com/MechanicF/nep-share/releases/download/v9.9.9/install.sh)
+                    cp "${REPO_ROOT}/install.sh" "$2"
+                    printf 'downloaded\n' > "${TEST_ROOT}/streamed-installer-downloaded" ;;
+                https://github.com/MechanicF/nep-share/releases/download/v9.9.9/SHA256SUMS)
+                    printf '%s  install.sh\n' "$(sha256_file "${REPO_ROOT}/install.sh")" > "$2" ;;
+                https://github.com/MechanicF/nep-share/releases/download/v9.9.9/SHA256SUMS.bundle)
+                    printf 'bundle\n' > "$2" ;;
+                *) echo "streamed repair requested unexpected URL: $1" >&2; return 1 ;;
+            esac
         }
         setup_panel_updater
     ) > "${TEST_ROOT}/updater-streamed-repair.log"

@@ -1662,8 +1662,8 @@ BADCOSIGN
             exit 1
             ;;
     esac
-    acquire_update_lock
-    if (acquire_update_lock) >/dev/null 2>&1; then
+    UPDATE_LOCK_HELD=0; UPDATE_LOCK_FD=""; acquire_update_lock
+    if (UPDATE_LOCK_HELD=0; UPDATE_LOCK_FD=""; acquire_update_lock) >/dev/null 2>&1; then
         release_update_lock
         echo 'FAIL: concurrent update lock acquisition was unexpectedly allowed' >&2
         exit 1
@@ -1681,7 +1681,7 @@ BADCOSIGN
     get_current_version() { printf 'version\n' >> "$order_log"; }
     migrate_managed_nginx_redaction() { printf 'nginx\n' >> "$order_log"; }
     : > "$order_log"
-    if do_update > "${order_dir}/contended.log" 2>&1; then
+    if (UPDATE_LOCK_HELD=0; UPDATE_LOCK_FD=""; do_update) > "${order_dir}/contended.log" 2>&1; then
         echo 'FAIL: concurrent update unexpectedly succeeded' >&2
         exit 1
     fi
