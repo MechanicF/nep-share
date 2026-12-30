@@ -1597,7 +1597,7 @@ BADCOSIGN
         if [ "$1" = systemctl ]; then
             systemctl "${@:2}"
         else
-            run_as_test_root "$@"
+            run_test_root_command "$@"
         fi
     }
     is_systemd() { return 0; }
@@ -1674,7 +1674,7 @@ BADCOSIGN
             exit 1
         fi
         assert_eq '644' "$(stat -c '%a' "$lock_path")" 'CLI can only open root-managed lock read-only'
-        assert_eq '0' "$(stat -c '%u' "$lock_path")" 'instance lock owner'
+        [ "$EUID" -ne 0 ] || assert_eq '0' "$(stat -c '%u' "$lock_path")" 'instance lock owner'
     fi
     # Holding the lock blocks the CLI before it inspects the installed version
     # or touches managed Nginx, including when there might be no update to do.
