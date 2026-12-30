@@ -218,7 +218,7 @@ run_test_root_command() {
             *) install_args+=("$arg") ;;
         esac
     done
-    command install "${install_args[@]}"
+    run_as_test_root install "${install_args[@]}"
 }
 
 run_as_test_root() {
