@@ -3,7 +3,7 @@
 set -euo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TEST_ROOT=$(mktemp -d)
-trap 'rm -rf -- "$TEST_ROOT"' EXIT
+trap 'sudo rm -rf -- "$TEST_ROOT" 2>/dev/null || rm -rf -- "$TEST_ROOT"' EXIT
 export MERIDIAN_DATA_DIR="${TEST_ROOT}/data"
 export MERIDIAN_BACKUP_DIR="${TEST_ROOT}/backups"
 export MERIDIAN_NGINX_CONFIG="${TEST_ROOT}/custom-nginx.conf"
@@ -14,7 +14,16 @@ mkdir -p "$DATA_DIR"
 printf 'custom nginx;\n' > "$NGINX_CONFIG"
 cp "$NGINX_CONFIG" "${TEST_ROOT}/nginx.before"
 init_privilege() { :; }
-as_root() { "$@"; }
+as_root() {
+    if [ "$1" = install ]; then
+        local _cmd="$1" _arg; shift; local _args=()
+        while [ "$#" -gt 0 ]; do _arg="$1"; shift; case "$_arg" in -o|-g) shift ;; *) _args+=("$_arg") ;; esac; done
+        command install "${_args[@]}"
+    else
+        "$@"
+    fi
+}
+update_lock_directory() { printf '%s\n' "${TEST_ROOT}/locks"; }
 is_systemd() { return 0; }
 systemctl() {
     case "$1" in

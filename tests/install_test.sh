@@ -74,7 +74,7 @@ assert_dir() {
 
 assert_contains() {
     local file="$1" value="$2"
-    grep -Fq -- "$value" "$file" || { printf 'FAIL: %s does not contain %s\n' "$file" "$value" >&2; exit 1; }
+    grep -Fq -- "$value" "$file" || { printf 'FAIL: %s does not contain %s\n' "$file" "$value" >&2; tail -20 "$file" >&2; exit 1; }
 }
 
 assert_not_contains() {
@@ -194,6 +194,7 @@ COSIGN
 )
 
 write_legacy_systemd_service() {
+    run_as_test_root rm -f -- "$SERVICE_FILE"
     cat > "$SERVICE_FILE" <<'UNIT'
 [Unit]
 Description=Meridian test service
@@ -206,19 +207,14 @@ run_test_root_command() {
     local command_name="$1" arg
     shift
     if [ "$command_name" != install ]; then
-        command "$command_name" "$@"
+        run_as_test_root "$command_name" "$@"
         return
     fi
-
     local install_args=()
     while [ "$#" -gt 0 ]; do
-        arg="$1"
-        shift
+        arg="$1"; shift
         case "$arg" in
-            -o|-g)
-                [ "$#" -gt 0 ] || return 1
-                shift
-                ;;
+            -o|-g) [ "$#" -gt 0 ] || return 1; shift ;;
             *) install_args+=("$arg") ;;
         esac
     done
@@ -1021,7 +1017,7 @@ assert_eq 'v9.9.11' "$(get_current_version)" 'rollback must restore the previous
 run_as_test_root cmp -s "${DATA_DIR}/meridian.db" "${TEST_ROOT}/rollback-db-before" \
     || { echo 'FAIL: database was not restored after failed update' >&2; exit 1; }
 run_as_test_root cmp -s "${DATA_DIR}/.env" "${TEST_ROOT}/rollback-env-before" \
-    || { echo 'FAIL: configuration was not restored after failed update' >&2; exit 1; }
+    || { echo 'FAIL: configuration was not restored after failed update' >&2; run_as_test_root diff "${DATA_DIR}/.env" "${TEST_ROOT}/rollback-env-before" >&2 || true; tail -20 "${TEST_ROOT}/update-rollback.log" >&2; exit 1; }
 assert_contains "${TEST_ROOT}/update-rollback.log" '自动回滚'
 cmp -s "$SERVICE_FILE" "${TEST_ROOT}/rollback-service-before" \
     || { echo 'FAIL: systemd unit was not restored after failed update' >&2; exit 1; }
